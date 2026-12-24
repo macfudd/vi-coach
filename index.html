@@ -4,315 +4,366 @@
 <meta charset="utf-8">
 <meta http-equiv="Cache-Control" content="no-cache">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Vi Coach: heart rate test</title>
+<title>Vi Coach</title>
 <style>
-  :root { color-scheme: dark; }
+  :root { color-scheme: dark; --blue:#2f81f7; --muted:#9fb0c0; --card:#151a21; --green:#3fb950; --amber:#d29922; --red:#f85149; }
   * { box-sizing: border-box; }
-  body {
-    margin: 0; padding: 24px 20px env(safe-area-inset-bottom);
-    font-family: -apple-system, system-ui, sans-serif;
-    background: #0e1116; color: #e8edf2;
-    display: flex; flex-direction: column; gap: 16px; min-height: 100vh;
-  }
-  h1 { font-size: 18px; font-weight: 600; margin: 0; color: #9fb0c0; }
-  #status { font-size: 16px; color: #9fb0c0; min-height: 1.4em; }
-  #hrBox { text-align: center; padding: 24px 0 8px; }
-  #hr { font-size: 120px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
-  #hrUnit { font-size: 20px; color: #9fb0c0; }
-  #heart { display: inline-block; color: #ff4d5e; font-size: 28px; transition: transform .1s; }
-  #heart.beat { transform: scale(1.35); }
-  #meta { text-align: center; color: #9fb0c0; font-size: 15px; }
-  button {
-    font: inherit; font-size: 20px; font-weight: 600; padding: 18px; border: 0; border-radius: 14px;
-    background: #2f81f7; color: white; width: 100%;
-  }
-  button.secondary { background: #262c36; color: #e8edf2; font-size: 17px; padding: 14px; }
-  button:disabled { opacity: .5; }
-  .row { display: flex; gap: 10px; }
-  label { display: flex; align-items: center; gap: 10px; font-size: 17px; }
-  input[type=checkbox] { width: 24px; height: 24px; }
-  #pocket {
-    position: fixed; inset: 0; background: #000; z-index: 10; touch-action: none;
-    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 24px;
-    -webkit-user-select: none; user-select: none;
-  }
-  #pocket[hidden] { display: none; }
-  #pocketHr { font-size: 64px; color: #333; font-weight: 700; }
-  #pocketHint { color: #333; text-align: center; font-size: 15px; }
-  #log {
-    font: 12px ui-monospace, Menlo, monospace; color: #7d8b99; background: #151a21;
-    border-radius: 10px; padding: 10px; height: 160px; overflow-y: auto; white-space: pre-wrap; margin: 0;
-  }
+  body { margin:0; padding:20px 18px calc(24px + env(safe-area-inset-bottom)); font-family:-apple-system, system-ui, sans-serif;
+         background:#0e1116; color:#e8edf2; display:flex; flex-direction:column; gap:14px; }
+  h1 { font-size:20px; margin:0; } h1 small { font-weight:400; color:#5d6b79; font-size:14px; }
+  h2 { font-size:16px; color:var(--muted); margin:8px 0 0; font-weight:600; }
+  .card { background:var(--card); border-radius:14px; padding:14px; }
+  .muted { color:var(--muted); }
+  button { font:inherit; font-size:19px; font-weight:600; padding:16px; border:0; border-radius:14px; background:var(--blue); color:#fff; width:100%; }
+  button.secondary { background:#262c36; color:#e8edf2; font-size:17px; padding:13px; }
+  button.danger { background:#4a1d1f; color:#ffb3ad; }
+  button:disabled { opacity:.5; }
+  .row { display:flex; gap:10px; } .row > * { flex:1; }
+  #status { color:var(--muted); font-size:15px; }
+  #hrLine { display:flex; align-items:baseline; gap:8px; }
+  #hrNow { font-size:44px; font-weight:700; font-variant-numeric:tabular-nums; }
+  ol.segs { margin:6px 0 0; padding-left:22px; color:#c9d4de; font-size:15px; line-height:1.6; }
+  #updateBar { background:var(--blue); border-radius:10px; padding:12px; font-size:16px; }
+  #history li { margin-bottom:6px; }
+  label { display:flex; align-items:center; gap:10px; font-size:16px; }
+  input[type=checkbox] { width:22px; height:22px; }
+  input[type=number] { font:inherit; width:70px; padding:6px; border-radius:8px; border:1px solid #333; background:#0e1116; color:#e8edf2; }
+  #log { font:12px ui-monospace, Menlo, monospace; color:#7d8b99; background:var(--card); border-radius:10px; padding:10px;
+         height:120px; overflow-y:auto; white-space:pre-wrap; margin:0; }
+
+  /* Run screen (pocket mode): black, ignores touches, hold 2 s for controls */
+  #runScreen { position:fixed; inset:0; background:#000; z-index:10; touch-action:none; -webkit-user-select:none; user-select:none;
+               display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; padding:24px; }
+  #runScreen[hidden] { display:none; }
+  #rsSeg { font-size:22px; color:#555; font-weight:600; text-align:center; }
+  #rsTime { font-size:72px; color:#444; font-weight:700; font-variant-numeric:tabular-nums; }
+  #rsHr { font-size:28px; color:#444; font-variant-numeric:tabular-nums; }
+  #rsHint { color:#333; font-size:14px; text-align:center; position:absolute; bottom:calc(30px + env(safe-area-inset-bottom)); }
+  #controls { position:fixed; inset:0; z-index:20; background:rgba(14,17,22,.97); display:flex; flex-direction:column; justify-content:center; gap:14px; padding:28px; }
+  #controls[hidden] { display:none; }
+  #controls .big { font-size:40px; font-weight:700; text-align:center; font-variant-numeric:tabular-nums; }
 </style>
 </head>
 <body>
-  <h1>Vi Coach · heart rate test <span id="ver" style="font-weight:400;color:#5d6b79">v3</span></h1>
-  <div id="updateBar" hidden style="background:#2f81f7;color:#fff;border-radius:10px;padding:12px;font-size:16px">A newer version is ready. <u id="updateLink">Tap here to load it.</u></div>
-  <div id="status">Turn on your Vi buds, then tap Connect.</div>
+  <h1>Vi Coach <small id="ver">v4</small></h1>
+  <div id="updateBar" hidden>A newer version is ready. <u id="updateLink">Tap here to load it.</u></div>
 
-  <button id="connectBtn">Connect to Vi buds</button>
-
-  <div id="hrBox">
-    <span id="heart">♥</span>
-    <div id="hr">--</div>
-    <div id="hrUnit">beats per minute</div>
-  </div>
-  <div id="meta">Battery: <span id="battery">--</span> · Last reading: <span id="age">--</span></div>
-
-  <label><input type="checkbox" id="speakToggle"> Say my heart rate every 30 seconds</label>
-  <label><input type="checkbox" id="awakeToggle"> Keep screen on</label>
-  <label><input type="checkbox" id="audioToggle"> Test: keep running in background (silent audio)</label>
-
-  <button class="secondary" id="pocketBtn">Pocket mode (black screen, ignores touches)</button>
-
-  <div class="row">
-    <button class="secondary" id="sayNowBtn">Say it now</button>
-    <button class="secondary" id="disconnectBtn" disabled>Disconnect</button>
+  <div class="card">
+    <div id="status">Turn on your Vi buds, then tap Connect.</div>
+    <div id="hrLine"><span id="hrNow">--</span><span class="muted">bpm</span><span class="muted" id="battery"></span></div>
+    <button id="connectBtn">Connect to Vi buds</button>
   </div>
 
+  <h2>Today's run</h2>
+  <div class="card">
+    <div id="workoutName" style="font-weight:600;font-size:17px"></div>
+    <div class="muted" id="workoutTotal"></div>
+    <ol class="segs" id="segList"></ol>
+  </div>
+  <button id="startBtn">Start run</button>
+  <div class="muted" style="font-size:14px">Starting puts the phone in pocket mode: the screen stays on but goes black and ignores touches. Press and hold the screen for 2 seconds to pause or end the run.</div>
+
+  <h2>Heart rate zones</h2>
+  <div class="card">
+    <label>Easy, upper limit <input type="number" id="easyMax"> bpm</label>
+    <div class="muted" style="font-size:14px;margin:4px 0 10px">Your steady zone. The coach says "nice and steady" below this, and asks you to slow the warm-up walk above it.</div>
+    <label>Jogging, upper limit <input type="number" id="hardMax"> bpm</label>
+    <div class="muted" style="font-size:14px;margin-top:4px">Above this the coach asks you to slow down, in jogs and after the first minute of a walk.</div>
+  </div>
+
+  <h2>Past runs</h2>
+  <div class="card"><ul id="history" style="margin:0;padding-left:20px"></ul></div>
+
+  <h2>Log</h2>
   <pre id="log"></pre>
+  <a href="test.html" class="muted" style="font-size:14px">Heart rate test page</a>
 
-  <div id="pocket" hidden>
-    <div id="pocketHr">--</div>
-    <div id="pocketHint">Pocket mode. Touches are ignored.<br>Press and hold here for 2 seconds to exit.</div>
+  <div id="runScreen" hidden>
+    <div id="rsSeg"></div>
+    <div id="rsTime">0:00</div>
+    <div id="rsHr">♥ --</div>
+    <div id="rsHint">Pocket mode · touches ignored<br>Hold 2 seconds for controls</div>
+  </div>
+
+  <div id="controls" hidden>
+    <div class="muted" id="ctSeg" style="text-align:center"></div>
+    <div class="big" id="ctTime"></div>
+    <button id="pauseBtn">Pause</button>
+    <button class="secondary" id="backBtn">Back to pocket mode</button>
+    <button class="danger" id="endBtn">End run now</button>
   </div>
 
 <script>
-// ---- What we know about the Vi buds (tested 15 Dec 2026 with nRF Connect) ----
+const PAGE_VERSION = 4;
+const $ = id => document.getElementById(id);
+
+// ================= Settings and the plan =================
+const settings = Object.assign({ easyMax: 144, hardMax: 155 }, JSON.parse(localStorage.getItem('vi.settings') || '{}'));
+$('easyMax').value = settings.easyMax; $('hardMax').value = settings.hardMax;
+['easyMax', 'hardMax'].forEach(k => $(k).onchange = () => { settings[k] = +$(k).value; localStorage.setItem('vi.settings', JSON.stringify(settings)); });
+
+// Week 1, run 1: walk-heavy start (about 28 minutes). Step 4 will choose this from your history.
+const WORKOUT = {
+  name: 'Week 1 · Run/walk',
+  segments: [
+    { kind: 'walk', label: 'Warm-up walk', secs: 300, warmup: true },
+    ...Array.from({ length: 6 }, (_, i) => [
+      { kind: 'jog', label: `Jog ${i + 1} of 6`, secs: 60 },
+      { kind: 'walk', label: `Walk ${i + 1} of 6`, secs: 120 }
+    ]).flat(),
+    { kind: 'walk', label: 'Cool-down walk', secs: 300, cooldown: true }
+  ]
+};
+// Merge the last recovery walk into the cool-down so we don't walk 2 + 5 min back to back.
+WORKOUT.segments.splice(WORKOUT.segments.length - 2, 1);
+
+const fmt = s => { s = Math.max(0, Math.round(s)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+const total = WORKOUT.segments.reduce((a, s) => a + s.secs, 0);
+$('workoutName').textContent = WORKOUT.name;
+$('workoutTotal').textContent = `About ${Math.round(total / 60)} minutes`;
+(() => {
+  const list = [], segs = WORKOUT.segments;
+  list.push(`${fmt(segs[0].secs)} brisk warm-up walk`);
+  list.push(`6 × (1 min easy jog, 2 min walk)`);
+  list.push(`${fmt(segs[segs.length - 1].secs)} cool-down walk`);
+  $('segList').innerHTML = list.map(t => `<li>${t}</li>`).join('');
+})();
+
+// ================= Log =================
+function log(msg) { $('log').textContent = `${new Date().toLocaleTimeString()}  ${msg}\n` + $('log').textContent; }
+
+// ================= Voice =================
+let voice = null;
+function pickVoice() {
+  const vs = speechSynthesis.getVoices().filter(v => /^en/i.test(v.lang));
+  voice = vs.find(v => /en-AU/i.test(v.lang) && /enhanced|premium/i.test(v.name)) || vs.find(v => /enhanced|premium/i.test(v.name))
+       || vs.find(v => /en-AU/i.test(v.lang)) || vs.find(v => /Samantha|Karen|Daniel/.test(v.name)) || vs[0] || null;
+}
+if ('speechSynthesis' in window) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+let lastSpoke = 0;
+function say(text, { urgent = false } = {}) {
+  lastSpoke = Date.now();
+  log('Coach: ' + text);
+  if (!('speechSynthesis' in window)) return;
+  if (urgent) speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  if (voice) u.voice = voice;
+  u.rate = 1.03; u.pitch = 1.05;
+  speechSynthesis.speak(u);
+}
+const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+const LINES = {
+  jogStart: ['Okay, time to jog! Nice and easy, just a gentle pace.', 'Here we go, start jogging. Easy does it.', 'Jog time! Relaxed shoulders, light feet.'],
+  walkStart: ['Great work! Walk now and let your breathing settle.', 'And walk. Brilliant job, catch your breath.', 'Nice one! Back to a brisk walk.'],
+  jogMid: ['Halfway through this jog. You are doing great.', 'Looking strong. Keep it easy.', 'Nice rhythm. Short steps, relaxed arms.'],
+  jogEnd: ['Last ten seconds, you have got this!', 'Ten more seconds! Finish it strong.', 'Almost there, ten seconds!'],
+  walkEnd: ['Get ready, jogging again in ten seconds.', 'Ten seconds, then we jog again.'],
+  cheer: ['Every step is burning fat. Keep going.', 'You showed up today, and that is the hardest part.', 'Proud of you. Keep moving.', 'This is how it starts. One run at a time.'],
+  tooHighJog: ['Ease off a little, slow the jog down.', 'Your heart rate is getting high. Slow it down, it is fine to go slower.'],
+  tooHighWalk: ['Keep walking gently and let your heart rate come down.', 'Slow the walk a touch, let your heart settle.'],
+  lowWalk: ['Pick up the walk a little, nice and brisk.', 'Make it a brisk walk, swing those arms.']
+};
+
+// ================= Heart rate (Vi buds) =================
 const GAIA_SERVICE = '00001100-d102-11e1-9b23-00025b00a5a5';
 const GAIA_COMMAND = '00001101-d102-11e1-9b23-00025b00a5a5';
-const GAIA_RESPONSE = '00001102-d102-11e1-9b23-00025b00a5a5';
-// Turns on LifeBEAM "third party mode" so the buds send standard heart rate.
 const THIRD_PARTY_ON = new Uint8Array([0x00,0x0A,0x02,0xFF,0x04,0x64,0x03,0x01,0x00]);
+let device = null, wantConnected = false, hr = null, hrTime = 0;
+const hrFresh = () => hr && Date.now() - hrTime < 15000;
 
-const $ = id => document.getElementById(id);
-let device = null, lastBpm = null, lastTime = 0, wantConnected = false;
-let speakTimer = null, wakeLock = null;
-
-function log(msg) {
-  const t = new Date().toLocaleTimeString();
-  $('log').textContent = `${t}  ${msg}\n` + $('log').textContent;
-  console.log(msg);
-}
-function status(msg) { $('status').textContent = msg; }
-const hex = dv => Array.from(new Uint8Array(dv.buffer || dv)).map(b => b.toString(16).padStart(2,'0')).join(' ');
-
-if (!navigator.bluetooth) {
-  status('This browser cannot use Bluetooth. On iPhone, open this page in the Bluefy app.');
-  $('connectBtn').disabled = true;
-}
+if (!navigator.bluetooth) { $('status').textContent = 'No Bluetooth in this browser. On iPhone, open this page in Bluefy. You can still do a run without heart rate.'; $('connectBtn').disabled = true; }
 
 $('connectBtn').onclick = async () => {
   try {
-    status('Choose "Heart Rate" from the list…');
     device = await navigator.bluetooth.requestDevice({
       filters: [{ namePrefix: 'Heart Rate' }, { services: ['heart_rate'] }, { services: ['battery_service'] }],
-      optionalServices: ['heart_rate', 'battery_service', 'device_information', GAIA_SERVICE]
+      optionalServices: ['heart_rate', 'battery_service', GAIA_SERVICE]
     });
-    log(`Picked: ${device.name || '(no name)'}`);
     device.addEventListener('gattserverdisconnected', onDisconnected);
     wantConnected = true;
     await connect();
-  } catch (e) {
-    status('Not connected. ' + e.message);
-    log('Connect failed: ' + e);
-  }
+  } catch (e) { $('status').textContent = 'Not connected. ' + e.message; log('Connect failed: ' + e.message); }
 };
-
 async function connect() {
-  status('Connecting…');
+  $('status').textContent = 'Connecting…';
   const server = await device.gatt.connect();
-  log('Connected');
-
-  // 1. Safety net: send the switch-on code every time we connect.
   try {
-    const gaia = await server.getPrimaryService(GAIA_SERVICE);
-    try {
-      const resp = await gaia.getCharacteristic(GAIA_RESPONSE);
-      await resp.startNotifications();
-      resp.addEventListener('characteristicvaluechanged', e => log('Buds replied: ' + hex(e.target.value)));
-    } catch (e) { log('(No reply channel: ' + e.message + ')'); }
-    const cmd = await gaia.getCharacteristic(GAIA_COMMAND);
+    const cmd = await (await server.getPrimaryService(GAIA_SERVICE)).getCharacteristic(GAIA_COMMAND);
     if (cmd.properties.write && cmd.writeValueWithResponse) await cmd.writeValueWithResponse(THIRD_PARTY_ON);
-    else if (cmd.properties.writeWithoutResponse && cmd.writeValueWithoutResponse) await cmd.writeValueWithoutResponse(THIRD_PARTY_ON);
+    else if (cmd.writeValueWithoutResponse) await cmd.writeValueWithoutResponse(THIRD_PARTY_ON);
     else await cmd.writeValue(THIRD_PARTY_ON);
     log('Sent heart rate switch-on code');
-  } catch (e) {
-    log('Could not send switch-on code (may be fine, it sticks): ' + e.message);
-  }
-
-  // 2. Battery (nice to have).
+  } catch (e) { log('Switch-on code not sent: ' + e.message); }
   try {
     const bat = await (await server.getPrimaryService('battery_service')).getCharacteristic('battery_level');
-    const v = await bat.readValue();
-    $('battery').textContent = v.getUint8(0) + '%';
-    try {
-      await bat.startNotifications();
-      bat.addEventListener('characteristicvaluechanged', e => $('battery').textContent = e.target.value.getUint8(0) + '%');
-    } catch (_) {}
-  } catch (e) { log('No battery reading: ' + e.message); }
-
-  // 3. Live heart rate.
-  const hrChar = await (await server.getPrimaryService('heart_rate')).getCharacteristic('heart_rate_measurement');
-  hrChar.addEventListener('characteristicvaluechanged', onHeartRate);
-  await hrChar.startNotifications();
-  status('Connected. Waiting for heart rate… (wear both buds snugly)');
-  log('Listening for heart rate');
-  $('disconnectBtn').disabled = false;
-  $('connectBtn').textContent = 'Connected';
-  $('connectBtn').disabled = true;
+    $('battery').textContent = ' · buds ' + (await bat.readValue()).getUint8(0) + '%';
+  } catch (_) {}
+  const ch = await (await server.getPrimaryService('heart_rate')).getCharacteristic('heart_rate_measurement');
+  ch.addEventListener('characteristicvaluechanged', e => {
+    const v = e.target.value, f = v.getUint8(0);
+    hr = (f & 1) ? v.getUint16(1, true) : v.getUint8(1); hrTime = Date.now();
+    $('hrNow').textContent = hr; onHr(hr);
+  });
+  await ch.startNotifications();
+  $('status').textContent = 'Connected to your Vi buds';
+  $('connectBtn').textContent = 'Connected'; $('connectBtn').disabled = true;
+  log('Heart rate connected');
 }
-
-function onHeartRate(e) {
-  const v = e.target.value;
-  const flags = v.getUint8(0);
-  const bpm = (flags & 0x01) ? v.getUint16(1, true) : v.getUint8(1);
-  const contactSupported = flags & 0x04, contact = flags & 0x02;
-  lastBpm = bpm; lastTime = Date.now();
-  $('hr').textContent = bpm || '--';
-  if (contactSupported && !contact) status('Connected, but the buds cannot feel your skin. Push them in a little.');
-  else status('Live heart rate from your Vi buds');
-  $('heart').classList.add('beat');
-  setTimeout(() => $('heart').classList.remove('beat'), 150);
-}
-
 async function onDisconnected() {
   log('Buds disconnected');
-  $('disconnectBtn').disabled = true;
+  $('connectBtn').textContent = 'Connect to Vi buds'; $('connectBtn').disabled = false;
   if (!wantConnected) return;
-  status('Lost the buds. Trying to reconnect…');
-  for (let i = 1; i <= 10 && wantConnected; i++) {
-    try { await connect(); return; }
-    catch (e) { log(`Reconnect try ${i} failed`); await new Promise(r => setTimeout(r, 3000)); }
+  $('status').textContent = 'Lost the buds, reconnecting…';
+  if (run) say('I lost your heart rate. Trying to reconnect.');
+  for (let i = 0; i < 10 && wantConnected; i++) {
+    try { await connect(); if (run) say('Heart rate is back.'); return; } catch (_) { await new Promise(r => setTimeout(r, 3000)); }
   }
-  status('Could not reconnect. Tap Connect to try again.');
-  $('connectBtn').textContent = 'Connect to Vi buds';
-  $('connectBtn').disabled = false;
+  $('status').textContent = 'Could not reconnect. Tap Connect.';
 }
 
-$('disconnectBtn').onclick = () => {
-  wantConnected = false;
-  if (device && device.gatt.connected) device.gatt.disconnect();
-  status('Disconnected.');
-  $('connectBtn').textContent = 'Connect to Vi buds';
-  $('connectBtn').disabled = false;
-};
+// ================= The run =================
+let run = null;  // { startedAt, pausedMs, pausedAt, segIdx, segStartElapsed, cues:Set, samples:[], lastHrPrompt, lastHrReport, lastCheer }
+let tick = null;
 
-// How old is the last reading? Helps us test the locked-phone case.
-setInterval(() => {
-  if (!lastTime) return;
-  const s = Math.round((Date.now() - lastTime) / 1000);
-  $('age').textContent = s <= 1 ? 'just now' : s + ' s ago';
-}, 1000);
-
-// ---- Speaking (tests the computer voice, and whether it keeps going when locked) ----
-function sayHeartRate() {
-  if (!('speechSynthesis' in window)) { log('No speech in this browser'); return; }
-  const fresh = Date.now() - lastTime < 30000;
-  const text = (lastBpm && fresh) ? `Heart rate ${lastBpm}` : 'No heart rate right now';
-  speechSynthesis.cancel();
-  speechSynthesis.speak(new SpeechSynthesisUtterance(text));
-  log('Said: ' + text);
+function elapsed() { if (!run) return 0; const now = run.pausedAt || Date.now(); return (now - run.startedAt - run.pausedMs) / 1000; }
+function segAt(t) {
+  let acc = 0;
+  for (let i = 0; i < WORKOUT.segments.length; i++) { const s = WORKOUT.segments[i]; if (t < acc + s.secs) return { i, s, into: t - acc, left: acc + s.secs - t }; acc += s.secs; }
+  return null;
 }
-$('sayNowBtn').onclick = sayHeartRate;
-$('speakToggle').onchange = e => {
-  clearInterval(speakTimer);
-  if (e.target.checked) { sayHeartRate(); speakTimer = setInterval(sayHeartRate, 30000); }
+
+$('startBtn').onclick = async () => {
+  // Wake the voice up with a tap (iPhone needs a tap before it will speak).
+  say(hrFresh() ? `Let's go! Today is a run walk. ${Math.round(total / 60)} minutes. We start with a five minute brisk walk to warm up.`
+                : `Let's go! I can't see your heart rate, so I'll coach you on time only. We start with a five minute brisk walk.`, { urgent: true });
+  run = { startedAt: Date.now(), pausedMs: 0, pausedAt: 0, segIdx: -1, cues: new Set(), samples: [], lastHrPrompt: 0, lastHrReport: Date.now(), lastCheer: Date.now() };
+  await keepScreenOn(true);
+  $('runScreen').hidden = false;
+  tick = setInterval(onTick, 500);
+  log('Run started');
 };
 
-// ---- Keep screen on (if the browser allows it; Bluefy also has its own setting) ----
-$('awakeToggle').onchange = async e => {
-  // Bluefy's own switch to stop the phone sleeping (from its release notes).
+function onTick() {
+  if (!run || run.pausedAt) return;
+  const t = elapsed(), cur = segAt(t);
+  if (!cur) return finishRun(true);
+  const { i, s, into, left } = cur;
+  if (hrFresh() && (!run.samples.length || Date.now() - run.samples[run.samples.length - 1][0] >= 5000)) run.samples.push([Date.now(), hr, s.kind]);
+
+  // New segment
+  if (i !== run.segIdx) {
+    const first = run.segIdx === -1; run.segIdx = i; run.segStart = Date.now();
+    if (!first) {
+      if (s.cooldown) say('Fantastic work, that was the last jog! Now a five minute cool-down walk. Slow it right down.', { urgent: true });
+      else if (s.kind === 'jog') say(pick(LINES.jogStart) + (i === 1 ? ' One minute.' : ''), { urgent: true });
+      else say(pick(LINES.walkStart) + ' Two minutes of walking.', { urgent: true });
+    }
+  }
+  const once = (key, fn) => { const k = i + ':' + key; if (!run.cues.has(k)) { run.cues.add(k); fn(); } };
+
+  // Timed cues within a segment
+  if (s.kind === 'jog' && s.secs >= 50 && into >= s.secs / 2 && left > 15) once('mid', () => say(pick(LINES.jogMid)));
+  if (s.kind === 'jog' && left <= 10.5) once('end', () => say(pick(LINES.jogEnd)));
+  if (s.warmup && left <= 60.5 && left > 50) once('1min', () => say('One minute left of the warm-up. Get ready for your first jog.'));
+  if (s.kind === 'walk' && !s.cooldown && left <= 10.5 && i + 1 < WORKOUT.segments.length && WORKOUT.segments[i + 1].kind === 'jog') once('end', () => say(pick(LINES.walkEnd)));
+  if (s.cooldown && left <= 60.5 && left > 50) once('1min', () => say('One minute to go. You are nearly done!'));
+
+  // Heart rate report every 2 minutes, and encouragement every ~3 minutes, during walks only (keeps jogs uncluttered)
+  if (s.kind === 'walk' && into > 15 && left > 15 && Date.now() - lastSpoke > 20000) {
+    if (hrFresh() && Date.now() - run.lastHrReport > 120000) { run.lastHrReport = Date.now(); say(`Heart rate ${hr}.` + (hr <= settings.easyMax ? ' Nice and steady.' : '')); }
+    else if (Date.now() - run.lastCheer > 180000) { run.lastCheer = Date.now(); say(pick(LINES.cheer)); }
+  }
+
+  // Update the dim pocket display
+  $('rsSeg').textContent = s.label;
+  $('rsTime').textContent = fmt(left);
+  $('rsHr').textContent = '♥ ' + (hrFresh() ? hr : '--');
+  $('ctSeg').textContent = `${s.label} · ${fmt(left)} left`;
+  $('ctTime').textContent = fmt(t) + ' / ' + fmt(total);
+}
+
+// Heart rate prompts (at most every 45 s, never in the first 30 s of a segment)
+function onHr(bpm) {
+  if (!run || run.pausedAt) return;
+  const cur = segAt(elapsed()); if (!cur) return;
+  const { s, into } = cur;
+  if (into < 30 || Date.now() - run.lastHrPrompt < 45000 || Date.now() - lastSpoke < 8000) return;
+  let line = null;
+  if (s.kind === 'jog' && bpm > settings.hardMax) line = `${bpm}. ` + pick(LINES.tooHighJog);
+  else if (s.kind === 'walk' && !s.warmup && into > 60 && bpm > settings.hardMax) line = `${bpm}. ` + pick(LINES.tooHighWalk);
+  else if (s.kind === 'walk' && s.warmup && bpm > settings.easyMax) line = `${bpm}. ` + pick(LINES.tooHighWalk);
+  else if (s.kind === 'walk' && s.warmup && into > 120 && bpm < settings.easyMax - 40) line = pick(LINES.lowWalk);
+  if (line) { run.lastHrPrompt = Date.now(); say(line); }
+}
+
+// Controls: hold 2 s on the black screen
+let holdTimer = null;
+const rs = $('runScreen');
+['touchstart', 'mousedown'].forEach(ev => rs.addEventListener(ev, e => { e.preventDefault(); clearTimeout(holdTimer); holdTimer = setTimeout(() => { $('controls').hidden = false; onTick(); }, 2000); }, { passive: false }));
+['touchend', 'touchcancel', 'mouseup'].forEach(ev => rs.addEventListener(ev, e => { e.preventDefault(); clearTimeout(holdTimer); }, { passive: false }));
+$('backBtn').onclick = () => { $('controls').hidden = true; };
+$('pauseBtn').onclick = () => {
+  if (!run) return;
+  if (run.pausedAt) { run.pausedMs += Date.now() - run.pausedAt; run.pausedAt = 0; $('pauseBtn').textContent = 'Pause'; say('And we are back. Let us go!', { urgent: true }); $('controls').hidden = true; }
+  else { run.pausedAt = Date.now(); $('pauseBtn').textContent = 'Resume'; say('Run paused.', { urgent: true }); }
+};
+$('endBtn').onclick = () => finishRun(false);
+
+async function finishRun(completed) {
+  if (!run) return;
+  clearInterval(tick);
+  if (run.pausedAt) { run.pausedMs += Date.now() - run.pausedAt; run.pausedAt = 0; }
+  const secs = Math.min(elapsed(), total);
+  const hrs = run.samples.map(x => x[1]);
+  const avg = hrs.length ? Math.round(hrs.reduce((a, b) => a + b, 0) / hrs.length) : null;
+  const max = hrs.length ? Math.max(...hrs) : null;
+  const jogsDone = WORKOUT.segments.filter((s, i) => s.kind === 'jog' && (segAt(secs) ? i < segAt(secs).i : true)).length;
+  const record = { date: new Date(run.startedAt).toISOString(), workout: WORKOUT.name, plannedSecs: total, secs: Math.round(secs), completed, jogsDone, avgHr: avg, maxHr: max, samples: run.samples };
+  const hist = JSON.parse(localStorage.getItem('vi.runs') || '[]'); hist.unshift(record); localStorage.setItem('vi.runs', JSON.stringify(hist));
+  log(`Run saved: ${fmt(secs)}, avg ${avg ?? '--'}, max ${max ?? '--'}`);
+  say(completed ? `And that's it, run complete! ${Math.round(secs / 60)} minutes done${avg ? `, average heart rate ${avg}` : ''}. Brilliant work today. Have a drink of water and a stretch.`
+                : `Run ended. You did ${Math.round(secs / 60)} minutes. Every bit counts. Well done.`, { urgent: true });
+  run = null;
+  $('runScreen').hidden = true; $('controls').hidden = true; $('pauseBtn').textContent = 'Pause';
+  await keepScreenOn(false);
+  showHistory();
+}
+
+function showHistory() {
+  const hist = JSON.parse(localStorage.getItem('vi.runs') || '[]');
+  $('history').innerHTML = hist.length ? hist.slice(0, 10).map(r => {
+    const d = new Date(r.date);
+    return `<li>${d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}: ${fmt(r.secs)} ${r.completed ? '✓' : '(ended early)'} · ${r.jogsDone} jogs${r.avgHr ? ` · avg ${r.avgHr} / max ${r.maxHr} bpm` : ''}</li>`;
+  }).join('') : '<li class="muted">No runs yet.</li>';
+}
+showHistory();
+
+// ================= Screen on (Bluefy setting + wake lock) =================
+let wakeLock = null;
+async function keepScreenOn(on) {
   if (navigator.bluetooth && typeof navigator.bluetooth.setScreenDimEnabled === 'function') {
-    try { await navigator.bluetooth.setScreenDimEnabled(!e.target.checked); log('Bluefy screen sleep ' + (e.target.checked ? 'off' : 'on')); }
-    catch (err) { log('Bluefy screen setting failed: ' + err.message); }
+    try { await navigator.bluetooth.setScreenDimEnabled(!on); } catch (e) { log('Bluefy screen setting failed: ' + e.message); }
   }
   try {
-    if (e.target.checked) {
-      wakeLock = await navigator.wakeLock.request('screen');
-      wakeLock.addEventListener('release', () => { wakeLock = null; });
-      log('Screen will stay on');
-    } else if (wakeLock) { await wakeLock.release(); wakeLock = null; log('Screen can sleep'); }
-  } catch (err) {
-    log('This browser cannot keep the screen on: ' + err.message + '. Use the Bluefy setting instead.');
-    e.target.checked = false;
-  }
-};
-document.addEventListener('visibilitychange', async () => {
-  if (document.visibilityState === 'visible' && $('awakeToggle').checked && !wakeLock) {
-    try { wakeLock = await navigator.wakeLock.request('screen'); } catch (_) {}
-  }
+    if (on && navigator.wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); }
+    else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch (_) {}
+}
+document.addEventListener('visibilitychange', () => {
+  log('Page is now ' + document.visibilityState);
+  if (document.visibilityState === 'visible') { if (run) keepScreenOn(true); checkForUpdate(); }
 });
 
-// ---- Background test: what happens when the phone is locked? ----
-document.addEventListener('visibilitychange', () => log('Page is now ' + document.visibilityState));
-window.addEventListener('pagehide', () => log('Page hidden (pagehide)'));
-window.addEventListener('pageshow', () => log('Page shown (pageshow)'));
-// Bluefy says it tells pages when the app goes to the background and back.
-try {
-  if (window.BLENative) {
-    const prev = window.BLENative.notifyAppState;
-    window.BLENative.notifyAppState = function (st) {
-      log('Bluefy app state: ' + (st ? 'foreground' : 'background'));
-      if (typeof prev === 'function') try { prev.apply(this, arguments); } catch (_) {}
-    };
-  }
-} catch (_) {}
-// A heartbeat every 5 s, so after unlocking the log shows gaps where the page was frozen.
-let lastBeat = Date.now();
-setInterval(() => {
-  const gap = Date.now() - lastBeat;
-  if (gap > 15000) log(`Page was frozen for about ${Math.round(gap / 1000)} s`);
-  lastBeat = Date.now();
-}, 5000);
-
-// Silent audio loop: some iPhone browsers keep a page running while it plays sound.
-let silentAudio = null;
-function silentWavUrl(seconds) {
-  const rate = 8000, n = rate * seconds, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
-  const w = (o, str) => [...str].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
-  w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVE'); w(12, 'fmt ');
-  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
-  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
-  w(36, 'data'); v.setUint32(40, n * 2, true);
-  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, (i % 2 ? 1 : -1), true); // practically silent
-  return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
-}
-$('audioToggle').onchange = async e => {
-  if (e.target.checked) {
-    silentAudio = silentAudio || Object.assign(new Audio(silentWavUrl(5)), { loop: true });
-    try { await silentAudio.play(); log('Silent audio playing'); }
-    catch (err) { log('Silent audio blocked: ' + err.message); e.target.checked = false; }
-  } else if (silentAudio) { silentAudio.pause(); log('Silent audio stopped'); }
-};
-
-// ---- Pocket mode: black screen that ignores touches; hold 2 s to exit ----
-let holdTimer = null;
-$('pocketBtn').onclick = () => {
-  if (!$('awakeToggle').checked) { $('awakeToggle').checked = true; $('awakeToggle').onchange({ target: $('awakeToggle') }); }
-  $('pocket').hidden = false; log('Pocket mode on');
-};
-const pocket = $('pocket');
-['touchstart', 'mousedown'].forEach(ev => pocket.addEventListener(ev, e => {
-  e.preventDefault();
-  clearTimeout(holdTimer);
-  holdTimer = setTimeout(() => { pocket.hidden = true; log('Pocket mode off'); }, 2000);
-}, { passive: false }));
-['touchend', 'touchcancel', 'mouseup'].forEach(ev => pocket.addEventListener(ev, e => { e.preventDefault(); clearTimeout(holdTimer); }, { passive: false }));
-setInterval(() => { $('pocketHr').textContent = (lastBpm && Date.now() - lastTime < 30000) ? lastBpm : '--'; }, 1000);
-
-// ---- Updates: show the version, and offer a newer one if GitHub has it ----
-const PAGE_VERSION = 3;
+// ================= Updates =================
 async function checkForUpdate() {
   try {
     const r = await fetch(location.pathname + '?check=' + Date.now(), { cache: 'no-store' });
     const m = (await r.text()).match(/const PAGE_VERSION = (\d+);/);
-    if (m && +m[1] > PAGE_VERSION) $('updateBar').hidden = false;
+    if (m && +m[1] > PAGE_VERSION && !run) $('updateBar').hidden = false;
   } catch (_) {}
 }
-$('updateLink').onclick = () => { location.replace(location.pathname + '?v=' + Date.now()); };
+$('updateLink').onclick = () => location.replace(location.pathname + '?v=' + Date.now());
 checkForUpdate();
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
 </script>
 </body>
 </html>

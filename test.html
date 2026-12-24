@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-cache">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Vi Coach: heart rate test</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px 20px env(safe-area-inset-bottom);
+    font-family: -apple-system, system-ui, sans-serif;
+    background: #0e1116; color: #e8edf2;
+    display: flex; flex-direction: column; gap: 16px; min-height: 100vh;
+  }
+  h1 { font-size: 18px; font-weight: 600; margin: 0; color: #9fb0c0; }
+  #status { font-size: 16px; color: #9fb0c0; min-height: 1.4em; }
+  #hrBox { text-align: center; padding: 24px 0 8px; }
+  #hr { font-size: 120px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+  #hrUnit { font-size: 20px; color: #9fb0c0; }
+  #heart { display: inline-block; color: #ff4d5e; font-size: 28px; transition: transform .1s; }
+  #heart.beat { transform: scale(1.35); }
+  #meta { text-align: center; color: #9fb0c0; font-size: 15px; }
+  button {
+    font: inherit; font-size: 20px; font-weight: 600; padding: 18px; border: 0; border-radius: 14px;
+    background: #2f81f7; color: white; width: 100%;
+  }
+  button.secondary { background: #262c36; color: #e8edf2; font-size: 17px; padding: 14px; }
+  button:disabled { opacity: .5; }
+  .row { display: flex; gap: 10px; }
+  label { display: flex; align-items: center; gap: 10px; font-size: 17px; }
+  input[type=checkbox] { width: 24px; height: 24px; }
+  #pocket {
+    position: fixed; inset: 0; background: #000; z-index: 10; touch-action: none;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 24px;
+    -webkit-user-select: none; user-select: none;
+  }
+  #pocket[hidden] { display: none; }
+  #pocketHr { font-size: 64px; color: #333; font-weight: 700; }
+  #pocketHint { color: #333; text-align: center; font-size: 15px; }
+  #log {
+    font: 12px ui-monospace, Menlo, monospace; color: #7d8b99; background: #151a21;
+    border-radius: 10px; padding: 10px; height: 160px; overflow-y: auto; white-space: pre-wrap; margin: 0;
+  }
+</style>
+</head>
+<body>
+  <h1>Vi Coach · heart rate test <span id="ver" style="font-weight:400;color:#5d6b79">v3</span></h1>
+  <div id="updateBar" hidden style="background:#2f81f7;color:#fff;border-radius:10px;padding:12px;font-size:16px">A newer version is ready. <u id="updateLink">Tap here to load it.</u></div>
+  <div id="status">Turn on your Vi buds, then tap Connect.</div>
+
+  <button id="connectBtn">Connect to Vi buds</button>
+
+  <div id="hrBox">
+    <span id="heart">♥</span>
+    <div id="hr">--</div>
+    <div id="hrUnit">beats per minute</div>
+  </div>
+  <div id="meta">Battery: <span id="battery">--</span> · Last reading: <span id="age">--</span></div>
+
+  <label><input type="checkbox" id="speakToggle"> Say my heart rate every 30 seconds</label>
+  <label><input type="checkbox" id="awakeToggle"> Keep screen on</label>
+  <label><input type="checkbox" id="audioToggle"> Test: keep running in background (silent audio)</label>
+
+  <button class="secondary" id="pocketBtn">Pocket mode (black screen, ignores touches)</button>
+
+  <div class="row">
+    <button class="secondary" id="sayNowBtn">Say it now</button>
+    <button class="secondary" id="disconnectBtn" disabled>Disconnect</button>
+  </div>
+
+  <pre id="log"></pre>
+
+  <div id="pocket" hidden>
+    <div id="pocketHr">--</div>
+    <div id="pocketHint">Pocket mode. Touches are ignored.<br>Press and hold here for 2 seconds to exit.</div>
+  </div>
+
+<script>
+// ---- What we know about the Vi buds (tested 15 Dec 2026 with nRF Connect) ----
+const GAIA_SERVICE = '00001100-d102-11e1-9b23-00025b00a5a5';
+const GAIA_COMMAND = '00001101-d102-11e1-9b23-00025b00a5a5';
+const GAIA_RESPONSE = '00001102-d102-11e1-9b23-00025b00a5a5';
+// Turns on LifeBEAM "third party mode" so the buds send standard heart rate.
+const THIRD_PARTY_ON = new Uint8Array([0x00,0x0A,0x02,0xFF,0x04,0x64,0x03,0x01,0x00]);
+
+const $ = id => document.getElementById(id);
+let device = null, lastBpm = null, lastTime = 0, wantConnected = false;
+let speakTimer = null, wakeLock = null;
+
+function log(msg) {
+  const t = new Date().toLocaleTimeString();
+  $('log').textContent = `${t}  ${msg}\n` + $('log').textContent;
+  console.log(msg);
+}
+function status(msg) { $('status').textContent = msg; }
+const hex = dv => Array.from(new Uint8Array(dv.buffer || dv)).map(b => b.toString(16).padStart(2,'0')).join(' ');
+
+if (!navigator.bluetooth) {
+  status('This browser cannot use Bluetooth. On iPhone, open this page in the Bluefy app.');
+  $('connectBtn').disabled = true;
+}
+
+$('connectBtn').onclick = async () => {
+  try {
+    status('Choose "Heart Rate" from the list…');
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{ namePrefix: 'Heart Rate' }, { services: ['heart_rate'] }, { services: ['battery_service'] }],
+      optionalServices: ['heart_rate', 'battery_service', 'device_information', GAIA_SERVICE]
+    });
+    log(`Picked: ${device.name || '(no name)'}`);
+    device.addEventListener('gattserverdisconnected', onDisconnected);
+    wantConnected = true;
+    await connect();
+  } catch (e) {
+    status('Not connected. ' + e.message);
+    log('Connect failed: ' + e);
+  }
+};
+
+async function connect() {
+  status('Connecting…');
+  const server = await device.gatt.connect();
+  log('Connected');
+
+  // 1. Safety net: send the switch-on code every time we connect.
+  try {
+    const gaia = await server.getPrimaryService(GAIA_SERVICE);
+    try {
+      const resp = await gaia.getCharacteristic(GAIA_RESPONSE);
+      await resp.startNotifications();
+      resp.addEventListener('characteristicvaluechanged', e => log('Buds replied: ' + hex(e.target.value)));
+    } catch (e) { log('(No reply channel: ' + e.message + ')'); }
+    const cmd = await gaia.getCharacteristic(GAIA_COMMAND);
+    if (cmd.properties.write && cmd.writeValueWithResponse) await cmd.writeValueWithResponse(THIRD_PARTY_ON);
+    else if (cmd.properties.writeWithoutResponse && cmd.writeValueWithoutResponse) await cmd.writeValueWithoutResponse(THIRD_PARTY_ON);
+    else await cmd.writeValue(THIRD_PARTY_ON);
+    log('Sent heart rate switch-on code');
+  } catch (e) {
+    log('Could not send switch-on code (may be fine, it sticks): ' + e.message);
+  }
+
+  // 2. Battery (nice to have).
+  try {
+    const bat = await (await server.getPrimaryService('battery_service')).getCharacteristic('battery_level');
+    const v = await bat.readValue();
+    $('battery').textContent = v.getUint8(0) + '%';
+    try {
+      await bat.startNotifications();
+      bat.addEventListener('characteristicvaluechanged', e => $('battery').textContent = e.target.value.getUint8(0) + '%');
+    } catch (_) {}
+  } catch (e) { log('No battery reading: ' + e.message); }
+
+  // 3. Live heart rate.
+  const hrChar = await (await server.getPrimaryService('heart_rate')).getCharacteristic('heart_rate_measurement');
+  hrChar.addEventListener('characteristicvaluechanged', onHeartRate);
+  await hrChar.startNotifications();
+  status('Connected. Waiting for heart rate… (wear both buds snugly)');
+  log('Listening for heart rate');
+  $('disconnectBtn').disabled = false;
+  $('connectBtn').textContent = 'Connected';
+  $('connectBtn').disabled = true;
+}
+
+function onHeartRate(e) {
+  const v = e.target.value;
+  const flags = v.getUint8(0);
+  const bpm = (flags & 0x01) ? v.getUint16(1, true) : v.getUint8(1);
+  const contactSupported = flags & 0x04, contact = flags & 0x02;
+  lastBpm = bpm; lastTime = Date.now();
+  $('hr').textContent = bpm || '--';
+  if (contactSupported && !contact) status('Connected, but the buds cannot feel your skin. Push them in a little.');
+  else status('Live heart rate from your Vi buds');
+  $('heart').classList.add('beat');
+  setTimeout(() => $('heart').classList.remove('beat'), 150);
+}
+
+async function onDisconnected() {
+  log('Buds disconnected');
+  $('disconnectBtn').disabled = true;
+  if (!wantConnected) return;
+  status('Lost the buds. Trying to reconnect…');
+  for (let i = 1; i <= 10 && wantConnected; i++) {
+    try { await connect(); return; }
+    catch (e) { log(`Reconnect try ${i} failed`); await new Promise(r => setTimeout(r, 3000)); }
+  }
+  status('Could not reconnect. Tap Connect to try again.');
+  $('connectBtn').textContent = 'Connect to Vi buds';
+  $('connectBtn').disabled = false;
+}
+
+$('disconnectBtn').onclick = () => {
+  wantConnected = false;
+  if (device && device.gatt.connected) device.gatt.disconnect();
+  status('Disconnected.');
+  $('connectBtn').textContent = 'Connect to Vi buds';
+  $('connectBtn').disabled = false;
+};
+
+// How old is the last reading? Helps us test the locked-phone case.
+setInterval(() => {
+  if (!lastTime) return;
+  const s = Math.round((Date.now() - lastTime) / 1000);
+  $('age').textContent = s <= 1 ? 'just now' : s + ' s ago';
+}, 1000);
+
+// ---- Speaking (tests the computer voice, and whether it keeps going when locked) ----
+function sayHeartRate() {
+  if (!('speechSynthesis' in window)) { log('No speech in this browser'); return; }
+  const fresh = Date.now() - lastTime < 30000;
+  const text = (lastBpm && fresh) ? `Heart rate ${lastBpm}` : 'No heart rate right now';
+  speechSynthesis.cancel();
+  speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+  log('Said: ' + text);
+}
+$('sayNowBtn').onclick = sayHeartRate;
+$('speakToggle').onchange = e => {
+  clearInterval(speakTimer);
+  if (e.target.checked) { sayHeartRate(); speakTimer = setInterval(sayHeartRate, 30000); }
+};
+
+// ---- Keep screen on (if the browser allows it; Bluefy also has its own setting) ----
+$('awakeToggle').onchange = async e => {
+  // Bluefy's own switch to stop the phone sleeping (from its release notes).
+  if (navigator.bluetooth && typeof navigator.bluetooth.setScreenDimEnabled === 'function') {
+    try { await navigator.bluetooth.setScreenDimEnabled(!e.target.checked); log('Bluefy screen sleep ' + (e.target.checked ? 'off' : 'on')); }
+    catch (err) { log('Bluefy screen setting failed: ' + err.message); }
+  }
+  try {
+    if (e.target.checked) {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+      log('Screen will stay on');
+    } else if (wakeLock) { await wakeLock.release(); wakeLock = null; log('Screen can sleep'); }
+  } catch (err) {
+    log('This browser cannot keep the screen on: ' + err.message + '. Use the Bluefy setting instead.');
+    e.target.checked = false;
+  }
+};
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState === 'visible' && $('awakeToggle').checked && !wakeLock) {
+    try { wakeLock = await navigator.wakeLock.request('screen'); } catch (_) {}
+  }
+});
+
+// ---- Background test: what happens when the phone is locked? ----
+document.addEventListener('visibilitychange', () => log('Page is now ' + document.visibilityState));
+window.addEventListener('pagehide', () => log('Page hidden (pagehide)'));
+window.addEventListener('pageshow', () => log('Page shown (pageshow)'));
+// Bluefy says it tells pages when the app goes to the background and back.
+try {
+  if (window.BLENative) {
+    const prev = window.BLENative.notifyAppState;
+    window.BLENative.notifyAppState = function (st) {
+      log('Bluefy app state: ' + (st ? 'foreground' : 'background'));
+      if (typeof prev === 'function') try { prev.apply(this, arguments); } catch (_) {}
+    };
+  }
+} catch (_) {}
+// A heartbeat every 5 s, so after unlocking the log shows gaps where the page was frozen.
+let lastBeat = Date.now();
+setInterval(() => {
+  const gap = Date.now() - lastBeat;
+  if (gap > 15000) log(`Page was frozen for about ${Math.round(gap / 1000)} s`);
+  lastBeat = Date.now();
+}, 5000);
+
+// Silent audio loop: some iPhone browsers keep a page running while it plays sound.
+let silentAudio = null;
+function silentWavUrl(seconds) {
+  const rate = 8000, n = rate * seconds, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+  const w = (o, str) => [...str].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVE'); w(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  w(36, 'data'); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, (i % 2 ? 1 : -1), true); // practically silent
+  return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+}
+$('audioToggle').onchange = async e => {
+  if (e.target.checked) {
+    silentAudio = silentAudio || Object.assign(new Audio(silentWavUrl(5)), { loop: true });
+    try { await silentAudio.play(); log('Silent audio playing'); }
+    catch (err) { log('Silent audio blocked: ' + err.message); e.target.checked = false; }
+  } else if (silentAudio) { silentAudio.pause(); log('Silent audio stopped'); }
+};
+
+// ---- Pocket mode: black screen that ignores touches; hold 2 s to exit ----
+let holdTimer = null;
+$('pocketBtn').onclick = () => {
+  if (!$('awakeToggle').checked) { $('awakeToggle').checked = true; $('awakeToggle').onchange({ target: $('awakeToggle') }); }
+  $('pocket').hidden = false; log('Pocket mode on');
+};
+const pocket = $('pocket');
+['touchstart', 'mousedown'].forEach(ev => pocket.addEventListener(ev, e => {
+  e.preventDefault();
+  clearTimeout(holdTimer);
+  holdTimer = setTimeout(() => { pocket.hidden = true; log('Pocket mode off'); }, 2000);
+}, { passive: false }));
+['touchend', 'touchcancel', 'mouseup'].forEach(ev => pocket.addEventListener(ev, e => { e.preventDefault(); clearTimeout(holdTimer); }, { passive: false }));
+setInterval(() => { $('pocketHr').textContent = (lastBpm && Date.now() - lastTime < 30000) ? lastBpm : '--'; }, 1000);
+
+// ---- Updates: show the version, and offer a newer one if GitHub has it ----
+const PAGE_VERSION = 3; // test page
+async function checkForUpdate() {
+  try {
+    const r = await fetch(location.pathname + '?check=' + Date.now(), { cache: 'no-store' });
+    const m = (await r.text()).match(/const PAGE_VERSION = (\d+);/);
+    if (m && +m[1] > PAGE_VERSION) $('updateBar').hidden = false;
+  } catch (_) {}
+}
+$('updateLink').onclick = () => { location.replace(location.pathname + '?v=' + Date.now()); };
+checkForUpdate();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
+</script>
+</body>
+</html>
