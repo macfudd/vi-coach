@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-cache">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Vi Coach: heart rate test</title>
 <style>
@@ -45,7 +46,8 @@
 </style>
 </head>
 <body>
-  <h1>Vi Coach · heart rate test</h1>
+  <h1>Vi Coach · heart rate test <span id="ver" style="font-weight:400;color:#5d6b79">v3</span></h1>
+  <div id="updateBar" hidden style="background:#2f81f7;color:#fff;border-radius:10px;padding:12px;font-size:16px">A newer version is ready. <u id="updateLink">Tap here to load it.</u></div>
   <div id="status">Turn on your Vi buds, then tap Connect.</div>
 
   <button id="connectBtn">Connect to Vi buds</button>
@@ -298,6 +300,19 @@ const pocket = $('pocket');
 }, { passive: false }));
 ['touchend', 'touchcancel', 'mouseup'].forEach(ev => pocket.addEventListener(ev, e => { e.preventDefault(); clearTimeout(holdTimer); }, { passive: false }));
 setInterval(() => { $('pocketHr').textContent = (lastBpm && Date.now() - lastTime < 30000) ? lastBpm : '--'; }, 1000);
+
+// ---- Updates: show the version, and offer a newer one if GitHub has it ----
+const PAGE_VERSION = 3;
+async function checkForUpdate() {
+  try {
+    const r = await fetch(location.pathname + '?check=' + Date.now(), { cache: 'no-store' });
+    const m = (await r.text()).match(/const PAGE_VERSION = (\d+);/);
+    if (m && +m[1] > PAGE_VERSION) $('updateBar').hidden = false;
+  } catch (_) {}
+}
+$('updateLink').onclick = () => { location.replace(location.pathname + '?v=' + Date.now()); };
+checkForUpdate();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
 </script>
 </body>
 </html>
