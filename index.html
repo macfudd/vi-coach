@@ -30,6 +30,14 @@
   .row { display: flex; gap: 10px; }
   label { display: flex; align-items: center; gap: 10px; font-size: 17px; }
   input[type=checkbox] { width: 24px; height: 24px; }
+  #pocket {
+    position: fixed; inset: 0; background: #000; z-index: 10; touch-action: none;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 24px;
+    -webkit-user-select: none; user-select: none;
+  }
+  #pocket[hidden] { display: none; }
+  #pocketHr { font-size: 64px; color: #333; font-weight: 700; }
+  #pocketHint { color: #333; text-align: center; font-size: 15px; }
   #log {
     font: 12px ui-monospace, Menlo, monospace; color: #7d8b99; background: #151a21;
     border-radius: 10px; padding: 10px; height: 160px; overflow-y: auto; white-space: pre-wrap; margin: 0;
@@ -51,6 +59,9 @@
 
   <label><input type="checkbox" id="speakToggle"> Say my heart rate every 30 seconds</label>
   <label><input type="checkbox" id="awakeToggle"> Keep screen on</label>
+  <label><input type="checkbox" id="audioToggle"> Test: keep running in background (silent audio)</label>
+
+  <button class="secondary" id="pocketBtn">Pocket mode (black screen, ignores touches)</button>
 
   <div class="row">
     <button class="secondary" id="sayNowBtn">Say it now</button>
@@ -58,6 +69,11 @@
   </div>
 
   <pre id="log"></pre>
+
+  <div id="pocket" hidden>
+    <div id="pocketHr">--</div>
+    <div id="pocketHint">Pocket mode. Touches are ignored.<br>Press and hold here for 2 seconds to exit.</div>
+  </div>
 
 <script>
 // ---- What we know about the Vi buds (tested 15 Dec 2026 with nRF Connect) ----
@@ -190,7 +206,7 @@ setInterval(() => {
 // ---- Speaking (tests the computer voice, and whether it keeps going when locked) ----
 function sayHeartRate() {
   if (!('speechSynthesis' in window)) { log('No speech in this browser'); return; }
-  const fresh = Date.now() - lastTime < 10000;
+  const fresh = Date.now() - lastTime < 30000;
   const text = (lastBpm && fresh) ? `Heart rate ${lastBpm}` : 'No heart rate right now';
   speechSynthesis.cancel();
   speechSynthesis.speak(new SpeechSynthesisUtterance(text));
@@ -204,6 +220,11 @@ $('speakToggle').onchange = e => {
 
 // ---- Keep screen on (if the browser allows it; Bluefy also has its own setting) ----
 $('awakeToggle').onchange = async e => {
+  // Bluefy's own switch to stop the phone sleeping (from its release notes).
+  if (navigator.bluetooth && typeof navigator.bluetooth.setScreenDimEnabled === 'function') {
+    try { await navigator.bluetooth.setScreenDimEnabled(!e.target.checked); log('Bluefy screen sleep ' + (e.target.checked ? 'off' : 'on')); }
+    catch (err) { log('Bluefy screen setting failed: ' + err.message); }
+  }
   try {
     if (e.target.checked) {
       wakeLock = await navigator.wakeLock.request('screen');
@@ -220,6 +241,63 @@ document.addEventListener('visibilitychange', async () => {
     try { wakeLock = await navigator.wakeLock.request('screen'); } catch (_) {}
   }
 });
+
+// ---- Background test: what happens when the phone is locked? ----
+document.addEventListener('visibilitychange', () => log('Page is now ' + document.visibilityState));
+window.addEventListener('pagehide', () => log('Page hidden (pagehide)'));
+window.addEventListener('pageshow', () => log('Page shown (pageshow)'));
+// Bluefy says it tells pages when the app goes to the background and back.
+try {
+  if (window.BLENative) {
+    const prev = window.BLENative.notifyAppState;
+    window.BLENative.notifyAppState = function (st) {
+      log('Bluefy app state: ' + (st ? 'foreground' : 'background'));
+      if (typeof prev === 'function') try { prev.apply(this, arguments); } catch (_) {}
+    };
+  }
+} catch (_) {}
+// A heartbeat every 5 s, so after unlocking the log shows gaps where the page was frozen.
+let lastBeat = Date.now();
+setInterval(() => {
+  const gap = Date.now() - lastBeat;
+  if (gap > 15000) log(`Page was frozen for about ${Math.round(gap / 1000)} s`);
+  lastBeat = Date.now();
+}, 5000);
+
+// Silent audio loop: some iPhone browsers keep a page running while it plays sound.
+let silentAudio = null;
+function silentWavUrl(seconds) {
+  const rate = 8000, n = rate * seconds, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+  const w = (o, str) => [...str].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVE'); w(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  w(36, 'data'); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, (i % 2 ? 1 : -1), true); // practically silent
+  return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+}
+$('audioToggle').onchange = async e => {
+  if (e.target.checked) {
+    silentAudio = silentAudio || Object.assign(new Audio(silentWavUrl(5)), { loop: true });
+    try { await silentAudio.play(); log('Silent audio playing'); }
+    catch (err) { log('Silent audio blocked: ' + err.message); e.target.checked = false; }
+  } else if (silentAudio) { silentAudio.pause(); log('Silent audio stopped'); }
+};
+
+// ---- Pocket mode: black screen that ignores touches; hold 2 s to exit ----
+let holdTimer = null;
+$('pocketBtn').onclick = () => {
+  if (!$('awakeToggle').checked) { $('awakeToggle').checked = true; $('awakeToggle').onchange({ target: $('awakeToggle') }); }
+  $('pocket').hidden = false; log('Pocket mode on');
+};
+const pocket = $('pocket');
+['touchstart', 'mousedown'].forEach(ev => pocket.addEventListener(ev, e => {
+  e.preventDefault();
+  clearTimeout(holdTimer);
+  holdTimer = setTimeout(() => { pocket.hidden = true; log('Pocket mode off'); }, 2000);
+}, { passive: false }));
+['touchend', 'touchcancel', 'mouseup'].forEach(ev => pocket.addEventListener(ev, e => { e.preventDefault(); clearTimeout(holdTimer); }, { passive: false }));
+setInterval(() => { $('pocketHr').textContent = (lastBpm && Date.now() - lastTime < 30000) ? lastBpm : '--'; }, 1000);
 </script>
 </body>
 </html>
