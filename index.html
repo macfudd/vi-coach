@@ -45,7 +45,7 @@
 </style>
 </head>
 <body>
-  <h1>Vi Coach <small id="ver">v5</small></h1>
+  <h1>Vi Coach <small id="ver">v6</small></h1>
   <div id="updateBar" hidden>A newer version is ready. <u id="updateLink">Tap here to load it.</u></div>
 
   <div class="card">
@@ -62,6 +62,24 @@
   </div>
   <button id="startBtn">Start run</button>
   <div class="muted" style="font-size:14px">Starting puts the phone in pocket mode: the screen stays on but goes black and ignores touches. Press and hold the screen for 2 seconds to pause or end the run.</div>
+
+  <h2>Coach voice</h2>
+  <div class="card">
+    <div id="voiceStatus" class="muted">Vi voice not loaded. Using the computer voice.</div>
+    <div class="row" style="margin-top:10px">
+      <button class="secondary" id="loadVoiceBtn">Load Vi voice pack</button>
+      <button class="secondary" id="testVoiceBtn">Test voice</button>
+    </div>
+    <input type="file" id="voiceFile" accept=".zip,application/zip" hidden>
+    <label style="margin-top:12px">With music:
+      <select id="soundMode" style="font:inherit;font-size:16px;padding:6px;border-radius:8px;background:#0e1116;color:#e8edf2;border:1px solid #333">
+        <option value="transient">Lower music while coach talks</option>
+        <option value="ambient">Mix with music (music stays loud)</option>
+        <option value="playback">Old way (pauses music)</option>
+      </select>
+    </label>
+    <div class="muted" style="font-size:13px;margin-top:6px">The music settings only work with the Vi voice. The computer voice always pauses music on iPhone.</div>
+  </div>
 
   <h2>Heart rate zones</h2>
   <div class="card">
@@ -94,13 +112,13 @@
   </div>
 
 <script>
-const PAGE_VERSION = 5;
+const PAGE_VERSION = 6;
 window.addEventListener('error', e => log('Error: ' + e.message));
 window.addEventListener('unhandledrejection', e => log('Error: ' + (e.reason && e.reason.message || e.reason)));
 const $ = id => document.getElementById(id);
 
 // ================= Settings and the plan =================
-const settings = Object.assign({ easyMax: 144, hardMax: 155 }, JSON.parse(localStorage.getItem('vi.settings') || '{}'));
+const settings = Object.assign({ easyMax: 144, hardMax: 155, soundMode: 'transient' }, JSON.parse(localStorage.getItem('vi.settings') || '{}'));
 $('easyMax').value = settings.easyMax; $('hardMax').value = settings.hardMax;
 ['easyMax', 'hardMax'].forEach(k => $(k).onchange = () => { settings[k] = +$(k).value; localStorage.setItem('vi.settings', JSON.stringify(settings)); });
 
@@ -154,6 +172,134 @@ function say(text, { urgent = false } = {}) {
   speechSynthesis.speak(u);
 }
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+
+// ================= Vi voice pack (kept only on this phone) =================
+// Each cue has a few options; each option is a list of clips played in a row. '#' = a spoken number.
+const VI = {
+  runStart:   [['ok_lets_get_you_into_a_fast_walk'], ['k_now_lets_do_a_fast_paced_walk']],
+  jogStart:   [['k_lets_jog'], ['ok_go_back_up_to_jogging_speed'], ['k_pick_it_back_up_to_a_jog'], ['k_lets_drop_into_a_jog']],
+  walkEnd:    [['get_ready_to_switch_to_a_jog'], ['get_ready_to_speed_up_well_do_some_jogging'], ['coming_up_next_well_go_at_jogging_pace']],
+  jogEnd:     [['alright_in_just_a_few_well_slow_down_to_a_power_walk'], ['ok_almost_time_to_slow_down_to_fast_walking']],
+  walkStart:  [['k_now_slow_down_to_a_fast_walk'], ['ok_lets_get_back_down_to_a_fast_walk'], ['lets_slow_down_to_a_fast_walk_now'], ['and_down_into_a_power_walk']],
+  jogMid:     [['good_pace_keep_it_steady'], ['nice_pace_hold_it_steady'], ['keep_holding_this_pace'], ['nice_hold_steady_youre_doing_great'], ['love_the_energy_keep_it_up']],
+  cheer:      [['great_work'], ['keep_this_up'], ['expect_results_if_you_keep_this_up'], ['youll_really_boost_your_heart_health_if_you_keep_this_up']],
+  tooHighJog: [['#', 'easy_there_just_a_bit_slower'], ['#', 'good_effort_slow_down_just_a_bit'], ['#', 'great_just_ease_up_a_little_bit']],
+  tooHighWalk:[['#', 'cool_just_go_a_little_slower'], ['#', 'just_a_bit_slower']],
+  lowWalk:    [['make_sure_youre_walking_fast'], ['make_sure_youre_going_at_a_fast_walking_speed']],
+  hrReport:   [['your_heart_rates_at', '#', 'beats_per_minute'], ['right_now_your_heart_rates_at', '#', 'beats_per_minute'], ['your_current_heart_rate_is_at', '#', 'beats_per_minute']],
+  cooldown:   [['its_time_to_cool_down'], ['lets_cool_down_now'], ['lets_start_cooling_down']],
+  done:       [['great_work']]
+};
+const clips = new Map();   // name -> Blob
+const buffers = new Map(); // name -> decoded AudioBuffer
+let actx = null, playing = false, queue = [], lastOption = {};
+
+function idb() {
+  return new Promise((ok, no) => { const r = indexedDB.open('vi-coach', 1); r.onupgradeneeded = () => r.result.createObjectStore('clips'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+}
+async function loadClipsFromPhone() {
+  try {
+    const db = await idb();
+    await new Promise((ok, no) => {
+      const st = db.transaction('clips').objectStore('clips'), req = st.openCursor();
+      req.onsuccess = () => { const c = req.result; if (c) { clips.set(c.key, c.value); c.continue(); } else ok(); };
+      req.onerror = () => no(req.error);
+    });
+  } catch (e) { log('Could not read saved voice: ' + e.message); }
+  showVoiceStatus();
+}
+function showVoiceStatus() {
+  $('voiceStatus').textContent = clips.size ? `Vi voice loaded (${clips.size} clips on this phone).` : 'Vi voice not loaded. Using the computer voice.';
+  $('voiceStatus').style.color = clips.size ? 'var(--green)' : '';
+}
+// Read a zip made with no compression (how the voice pack is made) and keep the .mp3/.wav files.
+function readStoredZip(buf) {
+  const v = new DataView(buf), out = []; let o = 0;
+  while (o + 30 <= buf.byteLength && v.getUint32(o, true) === 0x04034b50) {
+    const method = v.getUint16(o + 8, true), size = v.getUint32(o + 18, true), nl = v.getUint16(o + 26, true), xl = v.getUint16(o + 28, true);
+    const name = new TextDecoder().decode(new Uint8Array(buf, o + 30, nl)), start = o + 30 + nl + xl;
+    if (method !== 0) throw new Error('This zip is compressed. Use the voice pack file I sent.');
+    const base = name.split('/').pop();
+    if (/\.(mp3|wav)$/i.test(base)) out.push([base.replace(/\.(mp3|wav)$/i, ''), new Blob([buf.slice(start, start + size)], { type: /wav$/i.test(base) ? 'audio/wav' : 'audio/mpeg' })]);
+    o = start + size;
+  }
+  return out;
+}
+$('loadVoiceBtn').onclick = () => $('voiceFile').click();
+$('voiceFile').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  $('voiceStatus').textContent = 'Loading the voice pack…';
+  try {
+    const items = readStoredZip(await f.arrayBuffer());
+    if (!items.length) throw new Error('No sound files found in that zip.');
+    const db = await idb();
+    await new Promise((ok, no) => { const tx = db.transaction('clips', 'readwrite'), st = tx.objectStore('clips'); st.clear(); items.forEach(([k, b]) => st.put(b, k)); tx.oncomplete = ok; tx.onerror = () => no(tx.error); });
+    clips.clear(); buffers.clear(); items.forEach(([k, b]) => clips.set(k, b));
+    log(`Vi voice saved: ${items.length} clips`);
+  } catch (err) { log('Voice pack problem: ' + err.message); $('voiceStatus').textContent = 'Could not load: ' + err.message; return; }
+  showVoiceStatus();
+};
+
+$('soundMode').value = settings.soundMode;
+$('soundMode').onchange = () => { settings.soundMode = $('soundMode').value; localStorage.setItem('vi.settings', JSON.stringify(settings)); applySoundMode(); };
+function applySoundMode() {
+  try { if (navigator.audioSession) navigator.audioSession.type = settings.soundMode; } catch (e) { log('Music setting not supported: ' + e.message); }
+}
+// Must be called from a tap the first time (iPhone rule).
+function unlockAudio() {
+  try {
+    applySoundMode();
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    const b = actx.createBuffer(1, 1, 22050), src = actx.createBufferSource(); src.buffer = b; src.connect(actx.destination); src.start(0);
+    if (actx.state !== 'running') actx.resume();
+  } catch (e) { log('Audio start problem: ' + e.message); }
+}
+async function bufferFor(name) {
+  if (buffers.has(name)) return buffers.get(name);
+  const blob = clips.get(name); if (!blob) return null;
+  const ab = await blob.arrayBuffer();
+  const buf = await new Promise((ok, no) => actx.decodeAudioData(ab, ok, no));
+  buffers.set(name, buf); return buf;
+}
+function canSayVi(key, num) {
+  if (!clips.size || !VI[key]) return false;
+  return VI[key].some(opt => opt.every(n => n === '#' ? clips.has(String(num)) : clips.has(n)));
+}
+async function playQueue() {
+  if (playing) return; playing = true;
+  try {
+    while (queue.length) {
+      const names = queue.shift();
+      applySoundMode();
+      if (actx.state !== 'running') await actx.resume();
+      for (const n of names) {
+        const buf = await bufferFor(n); if (!buf) continue;
+        await new Promise(done => { const src = actx.createBufferSource(); src.buffer = buf; src.connect(actx.destination); src.onended = done; src.start(); });
+      }
+    }
+  } catch (e) { log('Vi voice problem: ' + e.message); }
+  playing = false;
+  // Let go of the speaker when quiet, so other apps' music comes back up.
+  setTimeout(() => { if (!playing && !queue.length && actx && actx.state === 'running') actx.suspend(); }, 700);
+}
+// Say a cue in the Vi voice if we have it; otherwise use the computer voice (only if essential when the Vi voice is loaded).
+function cue(key, text, { num = null, urgent = false, essential = false } = {}) {
+  if (canSayVi(key, num) && actx) {
+    const opts = VI[key].filter(opt => opt.every(n => n === '#' ? clips.has(String(num)) : clips.has(n)));
+    let opt = pick(opts); if (opts.length > 1) while (opt === lastOption[key]) opt = pick(opts);
+    lastOption[key] = opt;
+    const names = opt.map(n => n === '#' ? String(num) : n);
+    lastSpoke = Date.now(); log('Coach (Vi): ' + names.join(' + ').replace(/_/g, ' '));
+    if (urgent) queue = [];
+    queue.push(names); playQueue();
+  } else if (!clips.size || essential) {
+    say(text, { urgent });
+  } else {
+    log('(skipped, no Vi clip): ' + text);
+  }
+}
+$('testVoiceBtn').onclick = () => { unlockAudio(); cue('hrReport', 'Heart rate 72 beats per minute.', { num: 72, urgent: true }); setTimeout(() => cue('cheer', 'Great work.'), 200); };
+loadClipsFromPhone();
 const LINES = {
   jogStart: ['Okay, time to jog! Nice and easy, just a gentle pace.', 'Here we go, start jogging. Easy does it.', 'Jog time! Relaxed shoulders, light feet.'],
   walkStart: ['Great work! Walk now and let your breathing settle.', 'And walk. Brilliant job, catch your breath.', 'Nice one! Back to a brisk walk.'],
@@ -237,9 +383,11 @@ function segAt(t) {
 $('startBtn').onclick = () => {
   // Show the black pocket screen and start the clock first, so nothing below can hold it up.
   $('runScreen').hidden = false;
+  unlockAudio();
   try {
   // Wake the voice up with a tap (iPhone needs a tap before it will speak).
-  say(hrFresh() ? `Let's go! Today is a run walk. ${Math.round(total / 60)} minutes. We start with a five minute brisk walk to warm up.`
+  if (canSayVi('runStart')) cue('runStart', 'Brisk warm-up walk.', { urgent: true });
+  else say(hrFresh() ? `Let's go! Today is a run walk. ${Math.round(total / 60)} minutes. We start with a five minute brisk walk to warm up.`
                 : `Let's go! I can't see your heart rate, so I'll coach you on time only. We start with a five minute brisk walk.`, { urgent: true });
   run = { startedAt: Date.now(), pausedMs: 0, pausedAt: 0, segIdx: -1, cues: new Set(), samples: [], lastHrPrompt: 0, lastHrReport: Date.now(), lastCheer: Date.now() };
   } catch (e) { log('Voice problem at start: ' + e.message); }
@@ -260,24 +408,24 @@ function onTick() {
   if (i !== run.segIdx) {
     const first = run.segIdx === -1; run.segIdx = i; run.segStart = Date.now();
     if (!first) {
-      if (s.cooldown) say('Fantastic work, that was the last jog! Now a five minute cool-down walk. Slow it right down.', { urgent: true });
-      else if (s.kind === 'jog') say(pick(LINES.jogStart) + (i === 1 ? ' One minute.' : ''), { urgent: true });
-      else say(pick(LINES.walkStart) + ' Two minutes of walking.', { urgent: true });
+      if (s.cooldown) cue('cooldown', 'Fantastic work, that was the last jog! Now a five minute cool-down walk. Slow it right down.', { urgent: true, essential: true });
+      else if (s.kind === 'jog') cue('jogStart', pick(LINES.jogStart) + (i === 1 ? ' One minute.' : ''), { urgent: true, essential: true });
+      else cue('walkStart', pick(LINES.walkStart) + ' Two minutes of walking.', { urgent: true, essential: true });
     }
   }
   const once = (key, fn) => { const k = i + ':' + key; if (!run.cues.has(k)) { run.cues.add(k); fn(); } };
 
   // Timed cues within a segment
-  if (s.kind === 'jog' && s.secs >= 50 && into >= s.secs / 2 && left > 15) once('mid', () => say(pick(LINES.jogMid)));
-  if (s.kind === 'jog' && left <= 10.5) once('end', () => say(pick(LINES.jogEnd)));
-  if (s.warmup && left <= 60.5 && left > 50) once('1min', () => say('One minute left of the warm-up. Get ready for your first jog.'));
-  if (s.kind === 'walk' && !s.cooldown && left <= 10.5 && i + 1 < WORKOUT.segments.length && WORKOUT.segments[i + 1].kind === 'jog') once('end', () => say(pick(LINES.walkEnd)));
-  if (s.cooldown && left <= 60.5 && left > 50) once('1min', () => say('One minute to go. You are nearly done!'));
+  if (s.kind === 'jog' && s.secs >= 50 && into >= s.secs / 2 && left > 15) once('mid', () => cue('jogMid', pick(LINES.jogMid)));
+  if (s.kind === 'jog' && left <= 10.5) once('end', () => cue('jogEnd', pick(LINES.jogEnd)));
+  if (s.warmup && left <= 60.5 && left > 50) once('1min', () => cue('none', 'One minute left of the warm-up. Get ready for your first jog.'));
+  if (s.kind === 'walk' && !s.cooldown && left <= 10.5 && i + 1 < WORKOUT.segments.length && WORKOUT.segments[i + 1].kind === 'jog') once('end', () => cue('walkEnd', pick(LINES.walkEnd)));
+  if (s.cooldown && left <= 60.5 && left > 50) once('1min', () => cue('none', 'One minute to go. You are nearly done!'));
 
   // Heart rate report every 2 minutes, and encouragement every ~3 minutes, during walks only (keeps jogs uncluttered)
   if (s.kind === 'walk' && into > 15 && left > 15 && Date.now() - lastSpoke > 20000) {
-    if (hrFresh() && Date.now() - run.lastHrReport > 120000) { run.lastHrReport = Date.now(); say(`Heart rate ${hr}.` + (hr <= settings.easyMax ? ' Nice and steady.' : '')); }
-    else if (Date.now() - run.lastCheer > 180000) { run.lastCheer = Date.now(); say(pick(LINES.cheer)); }
+    if (hrFresh() && Date.now() - run.lastHrReport > 120000) { run.lastHrReport = Date.now(); cue('hrReport', `Heart rate ${hr}.` + (hr <= settings.easyMax ? ' Nice and steady.' : ''), { num: hr }); }
+    else if (Date.now() - run.lastCheer > 180000) { run.lastCheer = Date.now(); cue('cheer', pick(LINES.cheer)); }
   }
 
   // Update the dim pocket display
@@ -294,12 +442,12 @@ function onHr(bpm) {
   const cur = segAt(elapsed()); if (!cur) return;
   const { s, into } = cur;
   if (into < 30 || Date.now() - run.lastHrPrompt < 45000 || Date.now() - lastSpoke < 8000) return;
-  let line = null;
-  if (s.kind === 'jog' && bpm > settings.hardMax) line = `${bpm}. ` + pick(LINES.tooHighJog);
-  else if (s.kind === 'walk' && !s.warmup && into > 60 && bpm > settings.hardMax) line = `${bpm}. ` + pick(LINES.tooHighWalk);
-  else if (s.kind === 'walk' && s.warmup && bpm > settings.easyMax) line = `${bpm}. ` + pick(LINES.tooHighWalk);
-  else if (s.kind === 'walk' && s.warmup && into > 120 && bpm < settings.easyMax - 40) line = pick(LINES.lowWalk);
-  if (line) { run.lastHrPrompt = Date.now(); say(line); }
+  let line = null, key = null;
+  if (s.kind === 'jog' && bpm > settings.hardMax) { key = 'tooHighJog'; line = `${bpm}. ` + pick(LINES.tooHighJog); }
+  else if (s.kind === 'walk' && !s.warmup && into > 60 && bpm > settings.hardMax) { key = 'tooHighWalk'; line = `${bpm}. ` + pick(LINES.tooHighWalk); }
+  else if (s.kind === 'walk' && s.warmup && bpm > settings.easyMax) { key = 'tooHighWalk'; line = `${bpm}. ` + pick(LINES.tooHighWalk); }
+  else if (s.kind === 'walk' && s.warmup && into > 120 && bpm < settings.easyMax - 40) { key = 'lowWalk'; line = pick(LINES.lowWalk); }
+  if (line) { run.lastHrPrompt = Date.now(); cue(key, line, { num: bpm }); }
 }
 
 // Controls: hold 2 s on the black screen
@@ -327,8 +475,8 @@ async function finishRun(completed) {
   const record = { date: new Date(run.startedAt).toISOString(), workout: WORKOUT.name, plannedSecs: total, secs: Math.round(secs), completed, jogsDone, avgHr: avg, maxHr: max, samples: run.samples };
   const hist = JSON.parse(localStorage.getItem('vi.runs') || '[]'); hist.unshift(record); localStorage.setItem('vi.runs', JSON.stringify(hist));
   log(`Run saved: ${fmt(secs)}, avg ${avg ?? '--'}, max ${max ?? '--'}`);
-  say(completed ? `And that's it, run complete! ${Math.round(secs / 60)} minutes done${avg ? `, average heart rate ${avg}` : ''}. Brilliant work today. Have a drink of water and a stretch.`
-                : `Run ended. You did ${Math.round(secs / 60)} minutes. Every bit counts. Well done.`, { urgent: true });
+  cue('done', completed ? `And that's it, run complete! ${Math.round(secs / 60)} minutes done${avg ? `, average heart rate ${avg}` : ''}. Brilliant work today. Have a drink of water and a stretch.`
+                : `Run ended. You did ${Math.round(secs / 60)} minutes. Every bit counts. Well done.`, { urgent: true, essential: !clips.size });
   run = null;
   $('runScreen').hidden = true; $('controls').hidden = true; $('pauseBtn').textContent = 'Pause';
   keepScreenOn(false);
