@@ -45,7 +45,7 @@
 </style>
 </head>
 <body>
-  <h1>Vi Coach <small id="ver">v4</small></h1>
+  <h1>Vi Coach <small id="ver">v5</small></h1>
   <div id="updateBar" hidden>A newer version is ready. <u id="updateLink">Tap here to load it.</u></div>
 
   <div class="card">
@@ -94,7 +94,9 @@
   </div>
 
 <script>
-const PAGE_VERSION = 4;
+const PAGE_VERSION = 5;
+window.addEventListener('error', e => log('Error: ' + e.message));
+window.addEventListener('unhandledrejection', e => log('Error: ' + (e.reason && e.reason.message || e.reason)));
 const $ = id => document.getElementById(id);
 
 // ================= Settings and the plan =================
@@ -232,15 +234,19 @@ function segAt(t) {
   return null;
 }
 
-$('startBtn').onclick = async () => {
+$('startBtn').onclick = () => {
+  // Show the black pocket screen and start the clock first, so nothing below can hold it up.
+  $('runScreen').hidden = false;
+  try {
   // Wake the voice up with a tap (iPhone needs a tap before it will speak).
   say(hrFresh() ? `Let's go! Today is a run walk. ${Math.round(total / 60)} minutes. We start with a five minute brisk walk to warm up.`
                 : `Let's go! I can't see your heart rate, so I'll coach you on time only. We start with a five minute brisk walk.`, { urgent: true });
   run = { startedAt: Date.now(), pausedMs: 0, pausedAt: 0, segIdx: -1, cues: new Set(), samples: [], lastHrPrompt: 0, lastHrReport: Date.now(), lastCheer: Date.now() };
-  await keepScreenOn(true);
-  $('runScreen').hidden = false;
+  } catch (e) { log('Voice problem at start: ' + e.message); }
+  if (!run) run = { startedAt: Date.now(), pausedMs: 0, pausedAt: 0, segIdx: -1, cues: new Set(), samples: [], lastHrPrompt: 0, lastHrReport: Date.now(), lastCheer: Date.now() };
   tick = setInterval(onTick, 500);
   log('Run started');
+  keepScreenOn(true);  // not awaited: on some phones this never answers
 };
 
 function onTick() {
@@ -325,7 +331,7 @@ async function finishRun(completed) {
                 : `Run ended. You did ${Math.round(secs / 60)} minutes. Every bit counts. Well done.`, { urgent: true });
   run = null;
   $('runScreen').hidden = true; $('controls').hidden = true; $('pauseBtn').textContent = 'Pause';
-  await keepScreenOn(false);
+  keepScreenOn(false);
   showHistory();
 }
 
@@ -340,12 +346,14 @@ showHistory();
 
 // ================= Screen on (Bluefy setting + wake lock) =================
 let wakeLock = null;
+const within = (p, ms) => Promise.race([Promise.resolve(p), new Promise((_, no) => setTimeout(() => no(new Error('no answer')), ms))]);
 async function keepScreenOn(on) {
   if (navigator.bluetooth && typeof navigator.bluetooth.setScreenDimEnabled === 'function') {
-    try { await navigator.bluetooth.setScreenDimEnabled(!on); } catch (e) { log('Bluefy screen setting failed: ' + e.message); }
+    try { await within(navigator.bluetooth.setScreenDimEnabled(!on), 2000); log('Bluefy screen sleep ' + (on ? 'off' : 'on')); }
+    catch (e) { log('Bluefy screen setting: ' + e.message); }
   }
   try {
-    if (on && navigator.wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); }
+    if (on && navigator.wakeLock) { wakeLock = await within(navigator.wakeLock.request('screen'), 2000); wakeLock.addEventListener('release', () => { wakeLock = null; }); }
     else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
   } catch (_) {}
 }
