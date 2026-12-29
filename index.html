@@ -45,7 +45,7 @@
 </style>
 </head>
 <body>
-  <h1>Vi Coach <small id="ver">v6</small></h1>
+  <h1>Vi Coach <small id="ver">v7</small></h1>
   <div id="updateBar" hidden>A newer version is ready. <u id="updateLink">Tap here to load it.</u></div>
 
   <div class="card">
@@ -100,19 +100,20 @@
     <div id="rsSeg"></div>
     <div id="rsTime">0:00</div>
     <div id="rsHr">♥ --</div>
-    <div id="rsHint">Pocket mode · touches ignored<br>Hold 2 seconds for controls</div>
+    <div id="rsHint">Pocket mode · touches ignored<br>Hold 2 seconds for controls<br>Coach gone quiet? Tap once</div>
   </div>
 
   <div id="controls" hidden>
     <div class="muted" id="ctSeg" style="text-align:center"></div>
     <div class="big" id="ctTime"></div>
+    <button id="hrConnectBtn">Connect heart rate</button>
     <button id="pauseBtn">Pause</button>
     <button class="secondary" id="backBtn">Back to pocket mode</button>
     <button class="danger" id="endBtn">End run now</button>
   </div>
 
 <script>
-const PAGE_VERSION = 6;
+const PAGE_VERSION = 7;
 window.addEventListener('error', e => log('Error: ' + e.message));
 window.addEventListener('unhandledrejection', e => log('Error: ' + (e.reason && e.reason.message || e.reason)));
 const $ = id => document.getElementById(id);
@@ -192,7 +193,8 @@ const VI = {
 };
 const clips = new Map();   // name -> Blob
 const buffers = new Map(); // name -> decoded AudioBuffer
-let actx = null, playing = false, queue = [], lastOption = {};
+let actx = null, playing = false, queue = [], lastOption = {}, audioStuck = false;
+const waitMs = ms => new Promise(r => setTimeout(r, ms));
 
 function idb() {
   return new Promise((ok, no) => { const r = indexedDB.open('vi-coach', 1); r.onupgradeneeded = () => r.result.createObjectStore('clips'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
@@ -249,7 +251,12 @@ function applySoundMode() {
 function unlockAudio() {
   try {
     applySoundMode();
-    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    if (actx && (actx.state === 'closed' || audioStuck)) { try { actx.close(); } catch (_) {} actx = null; }
+    if (!actx) {
+      actx = new (window.AudioContext || window.webkitAudioContext)();
+      actx.onstatechange = () => log('Sound is now ' + actx.state);
+    }
+    audioStuck = false;
     const b = actx.createBuffer(1, 1, 22050), src = actx.createBufferSource(); src.buffer = b; src.connect(actx.destination); src.start(0);
     if (actx.state !== 'running') actx.resume();
   } catch (e) { log('Audio start problem: ' + e.message); }
@@ -269,12 +276,24 @@ async function playQueue() {
   if (playing) return; playing = true;
   try {
     while (queue.length) {
-      const names = queue.shift();
+      const item = queue.shift();
       applySoundMode();
-      if (actx.state !== 'running') await actx.resume();
-      for (const n of names) {
+      if (actx.state !== 'running') { try { await Promise.race([actx.resume(), waitMs(1500)]); } catch (_) {} }
+      if (actx.state !== 'running') {
+        // Sound was taken away (for example by a phone call). Don't get stuck: use the computer voice
+        // until a tap on the screen brings the Vi voice back.
+        if (!audioStuck) log('Vi voice is blocked (' + actx.state + '). Tap the screen once to bring it back.');
+        audioStuck = true;
+        say(item.text);
+        continue;
+      }
+      audioStuck = false;
+      for (const n of item.names) {
         const buf = await bufferFor(n); if (!buf) continue;
-        await new Promise(done => { const src = actx.createBufferSource(); src.buffer = buf; src.connect(actx.destination); src.onended = done; src.start(); });
+        await new Promise(done => {
+          const src = actx.createBufferSource(); src.buffer = buf; src.connect(actx.destination); src.onended = done; src.start();
+          setTimeout(done, buf.duration * 1000 + 1500); // never wait forever if the sound is cut off
+        });
       }
     }
   } catch (e) { log('Vi voice problem: ' + e.message); }
@@ -291,11 +310,10 @@ function cue(key, text, { num = null, urgent = false, essential = false } = {}) 
     const names = opt.map(n => n === '#' ? String(num) : n);
     lastSpoke = Date.now(); log('Coach (Vi): ' + names.join(' + ').replace(/_/g, ' '));
     if (urgent) queue = [];
-    queue.push(names); playQueue();
-  } else if (!clips.size || essential) {
-    say(text, { urgent });
+    queue.push({ names, text, essential }); playQueue();
   } else {
-    log('(skipped, no Vi clip): ' + text);
+    if (clips.size) log('(no Vi clip yet, computer voice): ' + text);
+    say(text, { urgent });
   }
 }
 $('testVoiceBtn').onclick = () => { unlockAudio(); cue('hrReport', 'Heart rate 72 beats per minute.', { num: 72, urgent: true }); setTimeout(() => cue('cheer', 'Great work.'), 200); };
@@ -321,8 +339,14 @@ const hrFresh = () => hr && Date.now() - hrTime < 15000;
 
 if (!navigator.bluetooth) { $('status').textContent = 'No Bluetooth in this browser. On iPhone, open this page in Bluefy. You can still do a run without heart rate.'; $('connectBtn').disabled = true; }
 
-$('connectBtn').onclick = async () => {
+// Must start from a tap. Reuses the buds picked earlier when it can, so there's no list to choose from.
+async function pickAndConnect() {
   try {
+    if (device && device.gatt.connected) return true;
+    if (device) {
+      wantConnected = true;
+      try { await connect(); return true; } catch (e) { log('Reconnect to known buds failed: ' + e.message); }
+    }
     device = await navigator.bluetooth.requestDevice({
       filters: [{ namePrefix: 'Heart Rate' }, { services: ['heart_rate'] }, { services: ['battery_service'] }],
       optionalServices: ['heart_rate', 'battery_service', GAIA_SERVICE]
@@ -330,8 +354,21 @@ $('connectBtn').onclick = async () => {
     device.addEventListener('gattserverdisconnected', onDisconnected);
     wantConnected = true;
     await connect();
-  } catch (e) { $('status').textContent = 'Not connected. ' + e.message; log('Connect failed: ' + e.message); }
-};
+    return true;
+  } catch (e) { $('status').textContent = 'Not connected. ' + e.message; log('Connect failed: ' + e.message); return false; }
+}
+$('connectBtn').onclick = () => pickAndConnect();
+// If Bluefy remembers the buds from last time, connect without asking.
+(async () => {
+  try {
+    if (!navigator.bluetooth || !navigator.bluetooth.getDevices) return;
+    const known = (await navigator.bluetooth.getDevices()).find(d => /heart rate/i.test(d.name || ''));
+    if (!known) return;
+    device = known; device.addEventListener('gattserverdisconnected', onDisconnected); wantConnected = true;
+    log('Found your buds from last time, connecting…');
+    await connect();
+  } catch (e) { log('Auto-connect did not work: ' + e.message); }
+})();
 async function connect() {
   $('status').textContent = 'Connecting…';
   const server = await device.gatt.connect();
@@ -354,12 +391,12 @@ async function connect() {
   });
   await ch.startNotifications();
   $('status').textContent = 'Connected to your Vi buds';
-  $('connectBtn').textContent = 'Connected'; $('connectBtn').disabled = true;
+  $('connectBtn').textContent = 'Connected'; $('connectBtn').disabled = true; $('hrConnectBtn').hidden = true;
   log('Heart rate connected');
 }
 async function onDisconnected() {
   log('Buds disconnected');
-  $('connectBtn').textContent = 'Connect to Vi buds'; $('connectBtn').disabled = false;
+  $('connectBtn').textContent = 'Connect to Vi buds'; $('connectBtn').disabled = false; $('hrConnectBtn').hidden = false;
   if (!wantConnected) return;
   $('status').textContent = 'Lost the buds, reconnecting…';
   if (run) say('I lost your heart rate. Trying to reconnect.');
@@ -381,9 +418,19 @@ function segAt(t) {
 }
 
 $('startBtn').onclick = () => {
+  unlockAudio();  // must happen during the tap
+  // Not connected to the buds yet? Connect first (still part of the tap), then start whatever happens.
+  if (navigator.bluetooth && !hrFresh() && !(device && device.gatt.connected)) {
+    $('startBtn').disabled = true; $('startBtn').textContent = 'Connecting to your buds…';
+    Promise.race([pickAndConnect(), waitMs(20000)]).finally(() => { $('startBtn').disabled = false; $('startBtn').textContent = 'Start run'; startRun(); });
+    return;
+  }
+  startRun();
+};
+function startRun() {
+  if (run) return;
   // Show the black pocket screen and start the clock first, so nothing below can hold it up.
   $('runScreen').hidden = false;
-  unlockAudio();
   try {
   // Wake the voice up with a tap (iPhone needs a tap before it will speak).
   if (canSayVi('runStart')) cue('runStart', 'Brisk warm-up walk.', { urgent: true });
@@ -395,7 +442,8 @@ $('startBtn').onclick = () => {
   tick = setInterval(onTick, 500);
   log('Run started');
   keepScreenOn(true);  // not awaited: on some phones this never answers
-};
+}
+$('hrConnectBtn').onclick = async () => { unlockAudio(); if (await pickAndConnect()) { say('Heart rate connected.'); $('controls').hidden = true; } };
 
 function onTick() {
   if (!run || run.pausedAt) return;
@@ -453,7 +501,7 @@ function onHr(bpm) {
 // Controls: hold 2 s on the black screen
 let holdTimer = null;
 const rs = $('runScreen');
-['touchstart', 'mousedown'].forEach(ev => rs.addEventListener(ev, e => { e.preventDefault(); clearTimeout(holdTimer); holdTimer = setTimeout(() => { $('controls').hidden = false; onTick(); }, 2000); }, { passive: false }));
+['touchstart', 'mousedown'].forEach(ev => rs.addEventListener(ev, e => { e.preventDefault(); if (audioStuck || (actx && actx.state !== 'running')) { unlockAudio(); log('Tap: sound back on'); } clearTimeout(holdTimer); holdTimer = setTimeout(() => { $('controls').hidden = false; onTick(); }, 2000); }, { passive: false }));
 ['touchend', 'touchcancel', 'mouseup'].forEach(ev => rs.addEventListener(ev, e => { e.preventDefault(); clearTimeout(holdTimer); }, { passive: false }));
 $('backBtn').onclick = () => { $('controls').hidden = true; };
 $('pauseBtn').onclick = () => {
@@ -487,10 +535,23 @@ function showHistory() {
   const hist = JSON.parse(localStorage.getItem('vi.runs') || '[]');
   $('history').innerHTML = hist.length ? hist.slice(0, 10).map(r => {
     const d = new Date(r.date);
-    return `<li>${d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}: ${fmt(r.secs)} ${r.completed ? '✓' : '(ended early)'} · ${r.jogsDone} jogs${r.avgHr ? ` · avg ${r.avgHr} / max ${r.maxHr} bpm` : ''}</li>`;
+    return `<li>${d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}: ${fmt(r.secs)} ${r.completed ? '✓' : '(ended early)'} · ${r.jogsDone} jogs${r.avgHr ? ` · avg ${r.avgHr} / max ${r.maxHr} bpm` : ''} · ${r.samples ? r.samples.length : 0} heart rate readings · <a href="#" data-share="${r.date}" style="color:var(--blue)">Share</a></li>`;
   }).join('') : '<li class="muted">No runs yet.</li>';
 }
 showHistory();
+// Share a run as a file (send it to Claude, save to Files, email it…). The page uploads nothing itself.
+$('history').addEventListener('click', async e => {
+  const id = e.target.dataset && e.target.dataset.share; if (!id) return;
+  e.preventDefault();
+  const r = JSON.parse(localStorage.getItem('vi.runs') || '[]').find(x => x.date === id); if (!r) return;
+  const out = { ...r, samples: (r.samples || []).map(([t, bpm, kind]) => ({ time: new Date(t).toISOString(), secondsIn: Math.round((t - new Date(r.date).getTime()) / 1000), bpm, part: kind })) };
+  const name = `vi-run-${r.date.slice(0, 16).replace(/[:T]/g, '-')}.json`;
+  const file = new File([JSON.stringify(out, null, 1)], name, { type: 'application/json' });
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: 'Vi run' }); return; }
+  } catch (err) { if (err.name === 'AbortError') return; log('Share failed: ' + err.message); }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+});
 
 // ================= Screen on (Bluefy setting + wake lock) =================
 let wakeLock = null;
@@ -507,7 +568,7 @@ async function keepScreenOn(on) {
 }
 document.addEventListener('visibilitychange', () => {
   log('Page is now ' + document.visibilityState);
-  if (document.visibilityState === 'visible') { if (run) keepScreenOn(true); checkForUpdate(); }
+  if (document.visibilityState === 'visible') { if (run) { keepScreenOn(true); if (actx && actx.state !== 'running') actx.resume().catch(() => {}); } checkForUpdate(); }
 });
 
 // ================= Updates =================
