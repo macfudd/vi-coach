@@ -45,7 +45,7 @@
 </style>
 </head>
 <body>
-  <h1>Vi Coach <small id="ver">v8</small></h1>
+  <h1>Vi Coach <small id="ver">v9</small></h1>
   <div id="updateBar" hidden>A newer version is ready. <u id="updateLink">Tap here to load it.</u></div>
 
   <div class="card">
@@ -114,7 +114,7 @@
   </div>
 
 <script>
-const PAGE_VERSION = 8;
+const PAGE_VERSION = 9;
 window.addEventListener('error', e => log('Error: ' + e.message));
 window.addEventListener('unhandledrejection', e => log('Error: ' + (e.reason && e.reason.message || e.reason)));
 const $ = id => document.getElementById(id);
@@ -460,6 +460,17 @@ function onTick() {
     return;
   }
   run.lastTickAt = nowMs;
+  // Buds switched off or out of range? If we had heart rate and it's been gone for 2 minutes,
+  // pause the run from the last reading (a short dropout doesn't pause anything).
+  if (hrFresh()) run.hadHr = true;
+  if (run.hadHr && hrTime && nowMs - hrTime > 120000 && hrTime > run.startedAt + run.pausedMs) {
+    run.pausedAt = Math.max(hrTime, nowMs - 600000); run.lastTickAt = 0; run.hrLostPauses = (run.hrLostPauses || 0) + 1;
+    log('No heart rate for 2 minutes, run paused from the last reading');
+    $('ctNote').textContent = 'Lost your buds, so the run was paused at your last heart rate reading. Resume or end it.'; $('ctNote').hidden = false;
+    $('pauseBtn').textContent = 'Resume'; $('controls').hidden = false;
+    say('I lost your heart rate, so I have paused your run.', { urgent: true });
+    return;
+  }
   const t = elapsed(), cur = segAt(t);
   if (!cur) return finishRun(true);
   const { i, s, into, left } = cur;
@@ -533,7 +544,7 @@ async function finishRun(completed) {
   const avg = hrs.length ? Math.round(hrs.reduce((a, b) => a + b, 0) / hrs.length) : null;
   const max = hrs.length ? Math.max(...hrs) : null;
   const jogsDone = WORKOUT.segments.filter((s, i) => s.kind === 'jog' && (segAt(secs) ? i < segAt(secs).i : true)).length;
-  const record = { date: new Date(run.startedAt).toISOString(), workout: WORKOUT.name, plannedSecs: total, secs: Math.round(secs), completed, jogsDone, pausedSecs: Math.round(run.pausedMs / 1000), autoPauses: run.autoPauses || 0, version: PAGE_VERSION, avgHr: avg, maxHr: max, samples: run.samples };
+  const record = { date: new Date(run.startedAt).toISOString(), workout: WORKOUT.name, plannedSecs: total, secs: Math.round(secs), completed, jogsDone, pausedSecs: Math.round(run.pausedMs / 1000), autoPauses: run.autoPauses || 0, hrLostPauses: run.hrLostPauses || 0, version: PAGE_VERSION, avgHr: avg, maxHr: max, samples: run.samples };
   const hist = JSON.parse(localStorage.getItem('vi.runs') || '[]'); hist.unshift(record); localStorage.setItem('vi.runs', JSON.stringify(hist));
   log(`Run saved: ${fmt(secs)}, avg ${avg ?? '--'}, max ${max ?? '--'}`);
   cue('done', completed ? `And that's it, run complete! ${Math.round(secs / 60)} minutes done${avg ? `, average heart rate ${avg}` : ''}. Brilliant work today. Have a drink of water and a stretch.`
