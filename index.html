@@ -45,7 +45,7 @@
 </style>
 </head>
 <body>
-  <h1>Vi Coach <small id="ver">v7</small></h1>
+  <h1>Vi Coach <small id="ver">v8</small></h1>
   <div id="updateBar" hidden>A newer version is ready. <u id="updateLink">Tap here to load it.</u></div>
 
   <div class="card">
@@ -104,6 +104,7 @@
   </div>
 
   <div id="controls" hidden>
+    <div id="ctNote" hidden style="text-align:center;color:var(--amber);font-size:16px"></div>
     <div class="muted" id="ctSeg" style="text-align:center"></div>
     <div class="big" id="ctTime"></div>
     <button id="hrConnectBtn">Connect heart rate</button>
@@ -113,7 +114,7 @@
   </div>
 
 <script>
-const PAGE_VERSION = 7;
+const PAGE_VERSION = 8;
 window.addEventListener('error', e => log('Error: ' + e.message));
 window.addEventListener('unhandledrejection', e => log('Error: ' + (e.reason && e.reason.message || e.reason)));
 const $ = id => document.getElementById(id);
@@ -447,6 +448,18 @@ $('hrConnectBtn').onclick = async () => { unlockAudio(); if (await pickAndConnec
 
 function onTick() {
   if (!run || run.pausedAt) return;
+  // If the page was frozen (phone locked, Bluefy closed or in the background), don't count that time:
+  // pause the run from the moment it stopped and ask what to do.
+  const nowMs = Date.now();
+  if (run.lastTickAt && nowMs - run.lastTickAt > 20000) {
+    run.pausedAt = run.lastTickAt; run.lastTickAt = 0; run.autoPauses = (run.autoPauses || 0) + 1;
+    log(`Page was away for ${Math.round((nowMs - run.pausedAt) / 1000)} s, run paused`);
+    $('ctNote').textContent = 'Your run was paused while the phone was away. Resume or end it.'; $('ctNote').hidden = false;
+    $('pauseBtn').textContent = 'Resume'; $('controls').hidden = false;
+    say('Your run is paused.', { urgent: true });
+    return;
+  }
+  run.lastTickAt = nowMs;
   const t = elapsed(), cur = segAt(t);
   if (!cur) return finishRun(true);
   const { i, s, into, left } = cur;
@@ -506,7 +519,7 @@ const rs = $('runScreen');
 $('backBtn').onclick = () => { $('controls').hidden = true; };
 $('pauseBtn').onclick = () => {
   if (!run) return;
-  if (run.pausedAt) { run.pausedMs += Date.now() - run.pausedAt; run.pausedAt = 0; $('pauseBtn').textContent = 'Pause'; say('And we are back. Let us go!', { urgent: true }); $('controls').hidden = true; }
+  if (run.pausedAt) { run.pausedMs += Date.now() - run.pausedAt; run.pausedAt = 0; run.lastTickAt = 0; $('ctNote').hidden = true; $('pauseBtn').textContent = 'Pause'; say('And we are back. Let us go!', { urgent: true }); $('controls').hidden = true; }
   else { run.pausedAt = Date.now(); $('pauseBtn').textContent = 'Resume'; say('Run paused.', { urgent: true }); }
 };
 $('endBtn').onclick = () => finishRun(false);
@@ -520,7 +533,7 @@ async function finishRun(completed) {
   const avg = hrs.length ? Math.round(hrs.reduce((a, b) => a + b, 0) / hrs.length) : null;
   const max = hrs.length ? Math.max(...hrs) : null;
   const jogsDone = WORKOUT.segments.filter((s, i) => s.kind === 'jog' && (segAt(secs) ? i < segAt(secs).i : true)).length;
-  const record = { date: new Date(run.startedAt).toISOString(), workout: WORKOUT.name, plannedSecs: total, secs: Math.round(secs), completed, jogsDone, avgHr: avg, maxHr: max, samples: run.samples };
+  const record = { date: new Date(run.startedAt).toISOString(), workout: WORKOUT.name, plannedSecs: total, secs: Math.round(secs), completed, jogsDone, pausedSecs: Math.round(run.pausedMs / 1000), autoPauses: run.autoPauses || 0, version: PAGE_VERSION, avgHr: avg, maxHr: max, samples: run.samples };
   const hist = JSON.parse(localStorage.getItem('vi.runs') || '[]'); hist.unshift(record); localStorage.setItem('vi.runs', JSON.stringify(hist));
   log(`Run saved: ${fmt(secs)}, avg ${avg ?? '--'}, max ${max ?? '--'}`);
   cue('done', completed ? `And that's it, run complete! ${Math.round(secs / 60)} minutes done${avg ? `, average heart rate ${avg}` : ''}. Brilliant work today. Have a drink of water and a stretch.`
